@@ -19,6 +19,7 @@ extern int32_t sceAudioOutOpen(
 extern int32_t sceAudioOutOutput(int32_t handle, const void *ptr);
 extern int32_t sceAudioOutClose(int32_t handle);
 extern int32_t sceKernelUsleep(uint32_t microseconds);
+extern int32_t scePthreadSetprio(pthread_t thread, int prio);
 
 enum {
     ORB_AUDIO_RING_CAP = 8192u,
@@ -66,6 +67,7 @@ static void ring_drain(int16_t *out, uint32_t frames) {
 
 static void *audio_drain_thread(void *arg) {
     (void)arg;
+    (void)scePthreadSetprio(pthread_self(), 620);
     _Alignas(64) int16_t grain[ORB_AUDIO_GRAIN * 2u];
     while (!atomic_load_explicit(&g_stop, memory_order_acquire)) {
         ring_drain(grain, ORB_AUDIO_GRAIN);

@@ -264,7 +264,22 @@ static inline HANDLE GetCurrentProcess(void) { return (HANDLE)0; }
 #define THREAD_PRIORITY_ABOVE_NORMAL 1
 #define THREAD_PRIORITY_HIGHEST 2
 #define THREAD_PRIORITY_TIME_CRITICAL 15
-static inline BOOL SetThreadPriority(HANDLE h, int p) { (void)h; (void)p; return TRUE; }
+extern int32_t scePthreadSetprio(pthread_t thread, int prio);
+static inline BOOL SetThreadPriority(HANDLE h, int p) {
+    pthread_t pt = pthread_self();
+    if (h != NULL) {
+        swr_wh *wh = (swr_wh *)h;
+        if (wh->kind == 1) pt = wh->th;
+    }
+    int ps5_prio = 700;
+    if (p >= THREAD_PRIORITY_TIME_CRITICAL) ps5_prio = 640;
+    else if (p >= THREAD_PRIORITY_HIGHEST) ps5_prio = 660;
+    else if (p >= THREAD_PRIORITY_ABOVE_NORMAL) ps5_prio = 675;
+    else if (p <= THREAD_PRIORITY_LOWEST) ps5_prio = 750;
+    else if (p <= THREAD_PRIORITY_BELOW_NORMAL) ps5_prio = 725;
+    (void)scePthreadSetprio(pt, ps5_prio);
+    return TRUE;
+}
 static inline HRESULT SetThreadDescription(HANDLE h, const WCHAR *n) { (void)h; (void)n; return 0; }
 
 static inline HANDLE CreateEventW(void *sec, BOOL manual, BOOL init, const void *name) {

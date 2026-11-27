@@ -6,6 +6,7 @@
 #include "rt.h"
 #include "orbitals_input.h"
 #include "orbitals_plat_ps5.h"
+#include "orbitals_hud_ps5.h"
 
 #include <ctype.h>
 #include <fcntl.h>
@@ -384,6 +385,9 @@ void video_poll(void) {
 
     PadState *pads[2] = { &g_pad, &g_pad2 };
     int *conns[2] = { &g_pad1_connected, &g_pad2_connected };
+    PadState staged[2];
+    int staged_conn[2] = { 0, 0 };
+    uint32_t raw_btns[2] = { 0, 0 };
 
     for (int s = 0; s < 2; ++s) {
         PadState ps;
@@ -396,6 +400,7 @@ void video_poll(void) {
             if (scePadReadState(g_slots[s].handle, &d) == 0 && d.connected) {
                 g_slots[s].state = d;
                 connected = 1;
+                raw_btns[s] |= d.buttons;
                 ps.buttons = map_ps5_to_switch_buttons(d.buttons, d.l2, d.r2);
                 ps.lx = axis_u8_to_s16(d.lx, 0);
                 ps.ly = axis_u8_to_s16(d.ly, 1); /* Switch +Y is UP */
@@ -427,6 +432,7 @@ void video_poll(void) {
         if (now < g_inj[s].keepalive_ns) {
             connected = 1;
             if (now < g_inj[s].end_ns) {
+                raw_btns[s] |= g_inj[s].ps5_btns;
                 ps.buttons |= map_ps5_to_switch_buttons(g_inj[s].ps5_btns, 0, 0);
                 if (g_inj[s].lx || g_inj[s].ly) { ps.lx = g_inj[s].lx; ps.ly = g_inj[s].ly; }
                 if (g_inj[s].rx || g_inj[s].ry) { ps.rx = g_inj[s].rx; ps.ry = g_inj[s].ry; }
@@ -434,7 +440,18 @@ void video_poll(void) {
         }
 
         g_slots[s].connected = connected;
-        *pads[s] = ps;
+        staged[s] = ps;
+        staged_conn[s] = connected;
+    }
+
+    /* L3+R3 toggles Orbitals HUD / Control Deck; swallow 1P input while Control Deck menu is open */
+    if (orbitals_hud_update_pad(raw_btns[0], staged_conn[0], raw_btns[1], staged_conn[1], now)) {
+        memset(&staged[0], 0, sizeof staged[0]);
+    }
+
+    for (int s = 0; s < 2; ++s) {
+        int connected = staged_conn[s];
+        *pads[s] = staged[s];
         __atomic_store_n(conns[s], connected, __ATOMIC_RELEASE);
         hid_rumble_update(s, connected ? (u32)(s + 1) : 0u, !g_quit);
     }

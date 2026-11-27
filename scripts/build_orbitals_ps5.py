@@ -188,6 +188,13 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "void plat_install_crash_handler(void){ orbitals_vm_install_fault_handlers(); }",
         1,
     )
+    plat_c = plat_c.replace(
+        "void plat_thread_low_priority(void){ }\nvoid plat_thread_high_priority(void){ }",
+        "extern int32_t scePthreadSetprio(pthread_t thread, int prio);\n"
+        "void plat_thread_low_priority(void){ (void)scePthreadSetprio(pthread_self(), 735); }\n"
+        "void plat_thread_high_priority(void){ (void)scePthreadSetprio(pthread_self(), 660); }",
+        1,
+    )
     write_if_changed(staged_dir / "plat.c", plat_c)
 
     # 3) audio.c: replace SDL2 dlopen backend with PS5 libSceAudioOut 240<->256 ring
@@ -273,6 +280,36 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
             "int shader_proc_compile(const char* a, const char* b, u8** c, u32* d, u32* e){ (void)a;(void)b;(void)c;(void)d;(void)e; return -1; }\n"
             "int shader_proc_compile_cs(const char* a, u8** b, u32* c, u32* d){ (void)a;(void)b;(void)c;(void)d; return -1; }\n",
         )
+    # 8b) kernel.c: map Switch guest thread priorities (Wwise audio prio<40 -> 645, normal -> 700, workers prio>46 -> 730)
+    kern_c = (rt / "kernel.c").read_text(encoding="utf-8")
+    kern_c = (
+        "#include <pthread.h>\n"
+        "extern int32_t scePthreadSetprio(pthread_t thread, int prio);\n"
+        "static inline int ps5_nx_prio_(int p){ return (p < 40) ? 645 : (p <= 46) ? 700 : 730; }\n"
+        + kern_c
+    )
+    kern_c = kern_c.replace(
+        "  swr_fpcr_apply(c);",
+        "  (void)scePthreadSetprio(pthread_self(), ps5_nx_prio_(t->prio));\n  swr_fpcr_apply(c);",
+        1,
+    )
+    kern_c = kern_c.replace(
+        "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; x[0]=0; return; }",
+        "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; void* hp=__atomic_load_n(&n->host,__ATOMIC_ACQUIRE); if(hp) (void)scePthreadSetprio((pthread_t)hp, ps5_nx_prio_(n->prio)); x[0]=0; return; }",
+        1,
+    )
+    write_if_changed(staged_dir / "kernel.c", kern_c)
+
+    # 8c) svc_core.c: publish live Switch 2 audsmx underrun counter to the Orbitals PS5 HUD
+    svc_c = (rt / "svc_core.c").read_text(encoding="utf-8")
+    svc_c = '#include "orbitals_hud_ps5.h"\n' + svc_c
+    svc_c = svc_c.replace(
+        "  if(take<frames) s->underruns++;",
+        "  if(take<frames){ s->underruns++; orbitals_hud_note_audio_underruns(s->underruns); }",
+        1,
+    )
+    write_if_changed(staged_dir / "svc_core.c", svc_c)
+
     return staged_dir
 
 
@@ -341,6 +378,7 @@ def build_runtime(upstream: Path, out_dir: Path, sdk_root: Path, jobs: int) -> P
     for ps5_src in (
         "orbitals_vm_ps5.c",
         "orbitals_audio_ps5.c",
+        "orbitals_hud_ps5.c",
         "orbitals_backend_ps5.c",
         "orbitals_watchdog_ps5.c",
         "orbitals_entry_ps5.c",

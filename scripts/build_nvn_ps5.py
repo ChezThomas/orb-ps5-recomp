@@ -88,19 +88,32 @@ def build_builtin_shaders(nvn_dir: Path, out_dir: Path) -> None:
         if r.returncode != 0:
             raise SystemExit(f"glslang failed on {name}:\n{r.stdout}{r.stderr}")
 
+    hud_frag = PS5_DIR / "orbitals_hud.frag"
+    if hud_frag.is_file():
+        hud_out = out_dir / "orbitals_hud_frag.h"
+        if not hud_out.is_file() or hud_out.stat().st_mtime < hud_frag.stat().st_mtime:
+            r = subprocess.run(
+                [glslang, "-V", "--target-env", "vulkan1.3", "--vn", "orbitals_hud_frag_spv", "-o", str(hud_out), str(hud_frag)],
+                capture_output=True,
+                text=True,
+            )
+            if r.returncode != 0:
+                raise SystemExit(f"glslang failed on orbitals_hud.frag:\n{r.stdout}{r.stderr}")
+
 
 def compat_headers_mtime() -> float:
     mtimes = [p.stat().st_mtime for p in COMPAT_INC.glob("*.h") if p.is_file()]
-    plat_h = PS5_DIR / "orbitals_plat_ps5.h"
-    if plat_h.is_file():
-        mtimes.append(plat_h.stat().st_mtime)
+    for hname in ("orbitals_plat_ps5.h", "orbitals_hud_ps5.h"):
+        hp = PS5_DIR / hname
+        if hp.is_file():
+            mtimes.append(hp.stat().st_mtime)
     return max(mtimes) if mtimes else 0.0
 
 
 def stage_patched_nvn_file(src: Path, staged_dir: Path) -> Path:
     """Apply minimal PS5 FreeBSD/DMEM/16K-page overrides into build/nvn_ps5/staged/ without touching upstream."""
     name = src.name
-    if name not in ("hle_nvn.c", "vk_mem.c", "nxs_rt.c", "vk_shader.c", "vk_pipe.c", "vk_present.c"):
+    if name not in ("hle_nvn.c", "vk_mem.c", "nxs_rt.c", "vk_shader.c", "vk_pipe.c", "vk_present.c", "vk_replay.c"):
         return src
 
     text = src.read_text(encoding="utf-8")
@@ -220,9 +233,149 @@ static int nxs_pack_load(ent *e) {
             "wchar_t *s = wcsrchr(out, L'\\\\'); if (!s) s = wcsrchr(out, L'/');",
             1,
         )
+    elif name == "vk_replay.c":
+        # Feed live GPU frame ms into the Orbitals PS5 HUD telemetry
+        text = '#include "orbitals_hud_ps5.h"\n' + text
+        text = text.replace(
+            'if (gs > pgs) VKLOG("GPU time up to frame %llu: %.2f ms per frame (%.2f ms per submission, %.1f submissions per frame; timestamps around each submission\'s replay)",\n'
+            '                        (unsigned long long)frame, (gn - pgn) / 1e6 / (double)(frame - pf), (gn - pgn) / 1e6 / (double)(gs - pgs), (double)(gs - pgs) / (double)(frame - pf));',
+            'if (gs > pgs) { double gm_ = (gn - pgn) / 1e6 / (double)(frame - pf); orbitals_hud_note_gpu_ms((float)gm_);\n'
+            '        VKLOG("GPU time up to frame %llu: %.2f ms per frame (%.2f ms per submission, %.1f submissions per frame; timestamps around each submission\'s replay)",\n'
+            '                        (unsigned long long)frame, gm_, (gn - pgn) / 1e6 / (double)(gs - pgs), (double)(gs - pgs) / (double)(frame - pf)); }',
+            1,
+        )
     elif name == "vk_present.c":
-        # Avoid Windows-only <windows.h> / high-res timer edge cases if any; keep clean
-        pass
+        # Wire custom Orbitals retro-anime L3+R3 HUD & Control Deck alpha-blended overlay pass
+        text = text.replace(
+            '#include "present_frag.h"',
+            '#include "present_frag.h"\n#include "orbitals_hud_frag.h"\n#include "orbitals_hud_ps5.h"',
+            1,
+        )
+        text = text.replace(
+            "    int stretch_wide;\n} g_p;",
+            "    int stretch_wide;\n"
+            "    /* PS5 Orbitals L3+R3 HUD overlay resources */\n"
+            "    VkPipeline hud_pipe; VkFormat hud_pipe_fmt;\n"
+            "    VkImage hud_img; VkImageView hud_view; vk_alloc hud_mem;\n"
+            "    VkBuffer hud_stage; vk_alloc hud_stage_mem;\n"
+            "    VkDescriptorSet hud_ds; int hud_ready; uint64_t hud_prev_ns;\n"
+            "} g_p;",
+            1,
+        )
+        hud_helpers = """
+static int make_hud_pipeline(VkFormat fmt) {
+    if (g_p.hud_pipe && g_p.hud_pipe_fmt == fmt) return 0;
+    if (g_p.hud_pipe) { vkDestroyPipeline(g_vk.dev, g_p.hud_pipe, NULL); g_p.hud_pipe = VK_NULL_HANDLE; }
+    VkShaderModule vs = shader(present_vert_spv, sizeof present_vert_spv);
+    VkShaderModule fs = shader(orbitals_hud_frag_spv, sizeof orbitals_hud_frag_spv);
+    VkPipelineShaderStageCreateInfo st[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", NULL},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", NULL}};
+    VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_FALSE};
+    VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1, NULL};
+    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, NULL, 0, VK_FALSE, VK_FALSE, VK_POLYGON_MODE_FILL,
+                                                 VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_FALSE, 0, 0, 0, 1.0f};
+    VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, NULL, 0, VK_SAMPLE_COUNT_1_BIT};
+    VkPipelineColorBlendAttachmentState ba = {
+        VK_TRUE, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
+        VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, 0xf};
+    VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, VK_FALSE, 0, 1, &ba};
+    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
+    VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &fmt, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
+    VkGraphicsPipelineCreateInfo pci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, 0, 2, st, &vi, &ia, NULL, &vp, &rs, &ms, NULL, &cb, &ds, g_p.pl,
+                                        VK_NULL_HANDLE, 0, VK_NULL_HANDLE, -1};
+    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.hud_pipe);
+    vkDestroyShaderModule(g_vk.dev, vs, NULL); vkDestroyShaderModule(g_vk.dev, fs, NULL);
+    if (r != VK_SUCCESS) return -1;
+    g_p.hud_pipe_fmt = fmt;
+    return 0;
+}
+
+static int ensure_hud_resources(void) {
+    if (g_p.hud_ready) return (make_hud_pipeline(g_p.fmt) == 0);
+    if (make_hud_pipeline(g_p.fmt) != 0) return 0;
+    size_t bytes = (size_t)ORBITALS_HUD_W * (size_t)ORBITALS_HUD_H * 4u;
+    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+    if (vkCreateBuffer(g_vk.dev, &bci, NULL, &g_p.hud_stage) != VK_SUCCESS) return 0;
+    VkMemoryRequirements bmr; vkGetBufferMemoryRequirements(g_vk.dev, g_p.hud_stage, &bmr);
+    if (vk_alloc_mem(&bmr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &g_p.hud_stage_mem)) return 0;
+    vkBindBufferMemory(g_vk.dev, g_p.hud_stage, g_p.hud_stage_mem.mem, g_p.hud_stage_mem.off);
+    memset(g_p.hud_stage_mem.map, 0, bytes);
+
+    VkImageCreateInfo ic = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM,
+                            {ORBITALS_HUD_W, ORBITALS_HUD_H, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
+                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
+    if (vkCreateImage(g_vk.dev, &ic, NULL, &g_p.hud_img) != VK_SUCCESS) return 0;
+    VkMemoryRequirements imr; vkGetImageMemoryRequirements(g_vk.dev, g_p.hud_img, &imr);
+    if (vk_alloc_mem(&imr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &g_p.hud_mem)) return 0;
+    vkBindImageMemory(g_vk.dev, g_p.hud_img, g_p.hud_mem.mem, g_p.hud_mem.off);
+    VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, g_p.hud_img, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {0},
+                                 {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (vkCreateImageView(g_vk.dev, &vci, NULL, &g_p.hud_view) != VK_SUCCESS) return 0;
+    VkDescriptorSetAllocateInfo da = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_p.dp, 1, &g_p.dsl};
+    if (vkAllocateDescriptorSets(g_vk.dev, &da, &g_p.hud_ds) != VK_SUCCESS) return 0;
+    VkDescriptorImageInfo dii = {g_p.samp, g_p.hud_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_p.hud_ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dii, NULL, NULL};
+    vkUpdateDescriptorSets(g_vk.dev, 1, &w, 0, NULL);
+    g_p.hud_ready = 1;
+    return 1;
+}
+"""
+        text = text.replace(
+            "static void destroy_swapchain_views(void) {",
+            hud_helpers + "\nstatic void destroy_swapchain_views(void) {",
+            1,
+        )
+        text = text.replace(
+            "VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NFR};\n"
+            "    VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, NFR, 1, &ps};",
+            "VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NFR + 1};\n"
+            "    VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, NFR + 1, 1, &ps};",
+            1,
+        )
+        text = text.replace(
+            "    vkBeginCommandBuffer(f->cb, &bi);",
+            "    vkBeginCommandBuffer(f->cb, &bi);\n"
+            "    { uint64_t hnow_ = now_ns(); if (g_p.hud_prev_ns) orbitals_hud_note_present((double)(hnow_ - g_p.hud_prev_ns) / 1e6, g_p.ext.width, g_p.ext.height); g_p.hud_prev_ns = hnow_; }\n"
+            "    orbitals_hud_sync_present_state(&g_p.upscale, &g_p.sharpness);\n"
+            "    int hud_on_ = orbitals_hud_is_visible() && ensure_hud_resources();\n"
+            "    if (hud_on_ && orbitals_hud_render_rgba((uint8_t *)g_p.hud_stage_mem.map, now_ns())) {\n"
+            "        vk_image_barrier(f->cb, g_p.hud_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,\n"
+            "                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);\n"
+            "        VkBufferImageCopy hc_ = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {ORBITALS_HUD_W, ORBITALS_HUD_H, 1}};\n"
+            "        vkCmdCopyBufferToImage(f->cb, g_p.hud_stage, g_p.hud_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &hc_);\n"
+            "        vk_image_barrier(f->cb, g_p.hud_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,\n"
+            "                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);\n"
+            "    }",
+            1,
+        )
+        text = text.replace(
+            "    vkCmdDraw(f->cb, 3, 1, 0, 0);\n    vkCmdEndRendering(f->cb);",
+            "    vkCmdDraw(f->cb, 3, 1, 0, 0);\n"
+            "    if (hud_on_) {\n"
+            "        VkViewport hvp_ = {0, 0, W, H, 0, 1};\n"
+            "        VkRect2D hsc_ = {{0, 0}, g_p.ext};\n"
+            "        float hpc_[12] = {0, 0, 1, 1, 0, 0, (float)ORBITALS_HUD_W, (float)ORBITALS_HUD_H, 0, W, H, 0};\n"
+            "        vkCmdBindPipeline(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.hud_pipe);\n"
+            "        vkCmdSetViewport(f->cb, 0, 1, &hvp_); vkCmdSetScissor(f->cb, 0, 1, &hsc_);\n"
+            "        vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &g_p.hud_ds, 0, NULL);\n"
+            "        vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof hpc_, hpc_);\n"
+            "        vkCmdDraw(f->cb, 3, 1, 0, 0);\n"
+            "    }\n"
+            "    vkCmdEndRendering(f->cb);",
+            1,
+        )
+        text = text.replace(
+            "    if (g_p.pipe) vkDestroyPipeline(g_vk.dev, g_p.pipe, NULL);",
+            "    if (g_p.pipe) vkDestroyPipeline(g_vk.dev, g_p.pipe, NULL);\n"
+            "    if (g_p.hud_pipe) vkDestroyPipeline(g_vk.dev, g_p.hud_pipe, NULL);\n"
+            "    if (g_p.hud_view) vkDestroyImageView(g_vk.dev, g_p.hud_view, NULL);\n"
+            "    if (g_p.hud_img) { vkDestroyImage(g_vk.dev, g_p.hud_img, NULL); vk_free_mem(&g_p.hud_mem); }\n"
+            "    if (g_p.hud_stage) { vkDestroyBuffer(g_vk.dev, g_p.hud_stage, NULL); vk_free_mem(&g_p.hud_stage_mem); }",
+            1,
+        )
 
     dst = staged_dir / name
     write_if_changed(dst, text)

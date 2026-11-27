@@ -39,11 +39,12 @@ int main(int argc, char **argv) {
     setenv("SWR_NO_NXS_LIVE", "1", 0);
     setenv("NXRT_SHADER_TOOL", "off", 0);
     setenv("NXRT_VK_FLIGHT", "0", 0);           /* disable flight recorder overhead */
-    setenv("NXRT_VK_STAGING_MB", "128", 0);     /* avoid staging overflows in 2P UE5 scenes */
+    setenv("NXRT_VK_STAGING_MB", "256", 0);     /* eliminate staging overflow waits in 2P UE5 scenes */
     setenv("NXRT_VK_WB_GPU", "1", 0);           /* GPU compute writeback diff (frees Zen 2 CPU) */
+    setenv("NXRT_VK_WB_BASE_DEVICE", "1", 0);   /* keep 50MB/frame writeback snapshots in device mem */
     setenv("NXRT_VK_DEFER", "1", 0);            /* record Vulkan CBs on dedicated thread */
     setenv("NXRT_VK_RT_UNBIND_KEEP", "1", 0);   /* avoid redundant RADV render pass ends */
-    setenv("NXRT_VK_PHASES", "1", 0);           /* log per-phase NVN replay CPU timing */
+    setenv("NXRT_VK_PHASES", "0", 0);           /* opt-in profiling (disabled by default to save CPU) */
     setenv("NXRT_SHADER_CACHE", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/cache", 0);
     setenv("NXRT_VK_CACHE_DIR", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/vk", 0);
     setenv("ORBITALS_PS5_RES", "1920x1080", 0);
