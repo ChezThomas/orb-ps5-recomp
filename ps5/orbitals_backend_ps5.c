@@ -251,6 +251,7 @@ static uint32_t parse_ps5_btn(const char *tok) {
     if (!strcasecmp(tok, "R2") || !strcasecmp(tok, "ZR")) return PS5_BTN_R2;
     if (!strcasecmp(tok, "L3")) return PS5_BTN_L3;
     if (!strcasecmp(tok, "R3")) return PS5_BTN_R3;
+    if (!strcasecmp(tok, "L3+R3") || !strcasecmp(tok, "HUD")) return PS5_BTN_L3 | PS5_BTN_R3;
     if (!strcasecmp(tok, "TOUCHPAD")) return PS5_BTN_TOUCHPAD;
     return 0;
 }

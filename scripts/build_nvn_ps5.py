@@ -288,7 +288,7 @@ static int make_hud_pipeline(VkFormat fmt) {
                                         VK_NULL_HANDLE, 0, VK_NULL_HANDLE, -1};
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.hud_pipe);
     vkDestroyShaderModule(g_vk.dev, vs, NULL); vkDestroyShaderModule(g_vk.dev, fs, NULL);
-    if (r != VK_SUCCESS) return -1;
+    if (r != VK_SUCCESS) { VKRED("HUD pipeline create failed (%d)", r); return -1; }
     g_p.hud_pipe_fmt = fmt;
     return 0;
 }
@@ -298,28 +298,29 @@ static int ensure_hud_resources(void) {
     if (make_hud_pipeline(g_p.fmt) != 0) return 0;
     size_t bytes = (size_t)ORBITALS_HUD_W * (size_t)ORBITALS_HUD_H * 4u;
     VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
-    if (vkCreateBuffer(g_vk.dev, &bci, NULL, &g_p.hud_stage) != VK_SUCCESS) return 0;
+    if (vkCreateBuffer(g_vk.dev, &bci, NULL, &g_p.hud_stage) != VK_SUCCESS) { VKRED("HUD stage buffer failed"); return 0; }
     VkMemoryRequirements bmr; vkGetBufferMemoryRequirements(g_vk.dev, g_p.hud_stage, &bmr);
-    if (vk_alloc_mem(&bmr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &g_p.hud_stage_mem)) return 0;
+    if (vk_alloc_mem(&bmr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &g_p.hud_stage_mem) || !g_p.hud_stage_mem.map) { VKRED("HUD stage mem failed"); return 0; }
     vkBindBufferMemory(g_vk.dev, g_p.hud_stage, g_p.hud_stage_mem.mem, g_p.hud_stage_mem.off);
     memset(g_p.hud_stage_mem.map, 0, bytes);
 
     VkImageCreateInfo ic = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM,
                             {ORBITALS_HUD_W, ORBITALS_HUD_H, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
-    if (vkCreateImage(g_vk.dev, &ic, NULL, &g_p.hud_img) != VK_SUCCESS) return 0;
+    if (vkCreateImage(g_vk.dev, &ic, NULL, &g_p.hud_img) != VK_SUCCESS) { VKRED("HUD image failed"); return 0; }
     VkMemoryRequirements imr; vkGetImageMemoryRequirements(g_vk.dev, g_p.hud_img, &imr);
-    if (vk_alloc_mem(&imr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &g_p.hud_mem)) return 0;
+    if (vk_alloc_mem(&imr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &g_p.hud_mem)) { VKRED("HUD image mem failed"); return 0; }
     vkBindImageMemory(g_vk.dev, g_p.hud_img, g_p.hud_mem.mem, g_p.hud_mem.off);
     VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, g_p.hud_img, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {0},
                                  {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    if (vkCreateImageView(g_vk.dev, &vci, NULL, &g_p.hud_view) != VK_SUCCESS) return 0;
+    if (vkCreateImageView(g_vk.dev, &vci, NULL, &g_p.hud_view) != VK_SUCCESS) { VKRED("HUD view failed"); return 0; }
     VkDescriptorSetAllocateInfo da = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_p.dp, 1, &g_p.dsl};
-    if (vkAllocateDescriptorSets(g_vk.dev, &da, &g_p.hud_ds) != VK_SUCCESS) return 0;
+    if (vkAllocateDescriptorSets(g_vk.dev, &da, &g_p.hud_ds) != VK_SUCCESS) { VKRED("HUD ds alloc failed"); return 0; }
     VkDescriptorImageInfo dii = {g_p.samp, g_p.hud_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_p.hud_ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dii, NULL, NULL};
     vkUpdateDescriptorSets(g_vk.dev, 1, &w, 0, NULL);
     g_p.hud_ready = 1;
+    VKLOG("present: Orbitals L3+R3 HUD overlay initialized (%dx%d)", ORBITALS_HUD_W, ORBITALS_HUD_H);
     return 1;
 }
 """

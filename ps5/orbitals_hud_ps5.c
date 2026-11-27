@@ -208,6 +208,10 @@ void orbitals_hud_cycle_mode(void) {
     int next = (m == ORB_HUD_OFF) ? ORB_HUD_COMPACT : (m == ORB_HUD_COMPACT) ? ORB_HUD_MENU : ORB_HUD_OFF;
     atomic_store(&g_mode, next);
     atomic_store(&g_dirty, 1);
+    char msg[96];
+    snprintf(msg, sizeof msg, "[orbitals-hud] mode -> %d (%s)\n", next,
+             next == ORB_HUD_COMPACT ? "COMPACT" : next == ORB_HUD_MENU ? "CONTROL_DECK" : "OFF");
+    orbitals_ps5_klog(msg);
 }
 
 int orbitals_hud_get_mode(void) { return atomic_load(&g_mode); }
@@ -708,7 +712,7 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
     int p1 = atomic_load(&g_p1_conn), p2 = atomic_load(&g_p2_conn);
 
     char strip[128];
-    snprintf(strip, sizeof strip, "FPS %4.1f  |  %4.1fMS  |  DMEM %.1fG FREE  |  FMEM %.0fM  |  PADS %s%s",
+    snprintf(strip, sizeof strip, "FPS %4.1f  /  %4.1fMS  /  DMEM %.1fG FREE  /  FMEM %.0fM  /  PADS %s%s",
              fps, fms, dmem_free_gb, fmem_free_mb, p1 ? "1P" : "--", p2 ? "+2P" : "");
     draw_rect(buf, x + 16, y + 46, w - 32, 18, (Rgba){6, 15, 27, 210});
     draw_rect(buf, x + 16, y + 46, w - 32, 1, (Rgba){74, 154, 232, 140});
@@ -785,7 +789,6 @@ int orbitals_hud_render_rgba(uint8_t *dst_rgba, uint64_t now_ns) {
     if (mode == ORB_HUD_COMPACT) {
         render_compact_hud(dst_rgba);
     } else if (mode == ORB_HUD_MENU) {
-        render_compact_hud(dst_rgba);
         render_control_deck(dst_rgba, now_ns);
     }
     return 1;
