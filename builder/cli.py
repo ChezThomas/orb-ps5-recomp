@@ -1,0 +1,405 @@
+# orbitals-ps5-recomp — Bilingual ES/EN CLI for PS5OrbitalsBuilder.
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Command-line interface for PS5OrbitalsBuilder (check, layout, build, and safe FTP deploy)."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from builder import PROJECT_ROOT, REMOTE_DATA_ROOT, REMOTE_TITLE_ROOT, TITLE_ID, __version__
+from builder.artwork import ArtworkOptions, generate_orbitals_artwork
+from builder.bc7_dds import generate_ps5_home_dds
+from builder.ftp_deploy import (
+    DEFAULT_SHADER_CACHE_DIR,
+    DEFAULT_TITLE_DIR,
+    deploy_full_title,
+)
+from builder.game_source import resolve_game_source
+
+UPSTREAM_ROOT = PROJECT_ROOT.parent / "orbitals-pc-recomp"
+SDK_DIR = PROJECT_ROOT / "third_party" / "ps5-sdk"
+CAPS_PATH = PROJECT_ROOT / "docs" / "ps5_vk_caps.json"
+RUNTIME_ARCHIVE = PROJECT_ROOT / "build" / "runtime_ps5" / "liborbitals_rt_ps5.a"
+NVN_ARCHIVE = PROJECT_ROOT / "build" / "nvn_ps5" / "libnvn_ps5.a"
+CODE_ARCHIVE = PROJECT_ROOT / "build" / "game_obj_ps5" / "liborbitals_code_ps5.a"
+SHADER_PACK = PROJECT_ROOT / "build" / "shader_cache" / "orbitals_shaders.pack"
+VULKAN_EBOOT = PROJECT_ROOT / "out" / TITLE_ID / "eboot.bin"
+
+
+def is_appimage_mode() -> bool:
+    """Return True when running inside the PS5OrbitalsBuilder AppImage."""
+    return bool(os.environ.get("ORBITALS_APPIMAGE_ROOT", "").strip())
+
+
+def default_title_dir() -> Path:
+    """Return mutable default PPSA99201 output directory (writable path in AppImage mode)."""
+    if is_appimage_mode():
+        cwd = Path.cwd()
+        if str(cwd).startswith("/tmp/.mount_") or not os.access(cwd, os.W_OK):
+            return Path.home() / "PS5OrbitalsBuilder-out" / TITLE_ID
+        return cwd / "out" / TITLE_ID
+    return DEFAULT_TITLE_DIR
+
+
+def default_shaders_dir() -> Path:
+    """Return mutable default PS5 shader cache directory (cwd in AppImage mode)."""
+    if is_appimage_mode():
+        cwd = Path.cwd()
+        if str(cwd).startswith("/tmp/.mount_") or not os.access(cwd, os.W_OK):
+            return Path.home() / "PS5OrbitalsBuilder-out" / "shader_cache"
+        return cwd / "build" / "shader_cache"
+    return DEFAULT_SHADER_CACHE_DIR
+
+
+def _is_valid_sdk(sdk_dir: Path) -> bool:
+    return all(
+        (sdk_dir / rel).is_file()
+        for rel in (
+            "kit/kit.json",
+            "tools/bin/clang",
+            "tools/bin/ld.lld",
+            "tools/bin/ps5-native-tool",
+        )
+    )
+
+
+def _is_valid_upstream(upstream_root: Path) -> bool:
+    return (upstream_root / "switchrecomp.py").is_file() and (upstream_root / "runtime").is_dir()
+
+
+def resolve_sdk_dir() -> Path:
+    """Resolve PS5 SDK directory via ORBITALS_PS5_SDK_SRC, bundled path, or cwd."""
+    env_sdk = os.environ.get("ORBITALS_PS5_SDK_SRC", "").strip()
+    if env_sdk:
+        return Path(env_sdk).expanduser()
+    if SDK_DIR.exists():
+        return SDK_DIR
+    if is_appimage_mode():
+        cwd_sdk = Path.cwd() / "third_party" / "ps5-sdk"
+        if cwd_sdk.exists():
+            return cwd_sdk
+    return SDK_DIR
+
+
+def resolve_upstream_root() -> Path:
+    """Resolve upstream orbitals-pc-recomp via ORBITALS_UPSTREAM_SRC or sibling path."""
+    env_up = os.environ.get("ORBITALS_UPSTREAM_SRC", "").strip()
+    if env_up:
+        return Path(env_up).expanduser()
+    if UPSTREAM_ROOT.exists():
+        return UPSTREAM_ROOT
+    if is_appimage_mode():
+        cwd_up = Path.cwd().parent / "orbitals-pc-recomp"
+        if cwd_up.exists():
+            return cwd_up
+    return UPSTREAM_ROOT
+
+
+MESSAGES: dict[str, dict[str, str]] = {
+    "en": {
+        "check_header": f"PS5OrbitalsBuilder v{__version__} ({TITLE_ID}) — Readiness Check",
+        "sdk": "PS5 SDK (third_party/ps5-sdk)",
+        "upstream": "Upstream OrbitalsPCRecomp",
+        "caps": "Locked Vulkan caps (docs/ps5_vk_caps.json)",
+        "runtime": "Static PS5 runtime (liborbitals_rt_ps5.a)",
+        "nvn": "Static NVN Vulkan backend (libnvn_ps5.a)",
+        "code": "Recompiled guest code (liborbitals_code_ps5.a)",
+        "shaders": "Indexed shader pack (orbitals_shaders.pack)",
+        "eboot": f"Signed FSELF (out/{TITLE_ID}/eboot.bin)",
+        "dotnet": ".NET SDK (offline shader pre-translation)",
+        "pyqt6": "PyQt6 (desktop GUI)",
+        "ready": "READY",
+        "missing": "MISSING",
+        "built": "BUILT",
+        "not_built": "NOT BUILT",
+        "available": "AVAILABLE",
+        "layout_header": f"PS5 Target Layout ({TITLE_ID}):",
+        "need_game_dir": "ERROR: --game-dir (or ORBITALS_GAME_DIR env var) is required for --build.",
+        "need_sdk_env": "ERROR: Valid PS5 SDK not found at {path}. Set ORBITALS_PS5_SDK_SRC.",
+        "need_upstream_env": "ERROR: Valid OrbitalsPCRecomp repo not found at {path}. Set ORBITALS_UPSTREAM_SRC.",
+        "build_done": "Build + artwork + Orbitals.ini completed:",
+        "deploy_done": "Deploy summary",
+        "no_action": "Specify --check, --show-layout, --build, or --deploy-ftp <IP>. Use --help.",
+    },
+    "es": {
+        "check_header": f"PS5OrbitalsBuilder v{__version__} ({TITLE_ID}) — Verificación de Entorno",
+        "sdk": "SDK de PS5 (third_party/ps5-sdk)",
+        "upstream": "Repositorio base OrbitalsPCRecomp",
+        "caps": "Capacidades Vulkan bloqueadas (docs/ps5_vk_caps.json)",
+        "runtime": "Runtime estático PS5 (liborbitals_rt_ps5.a)",
+        "nvn": "Backend NVN Vulkan estático (libnvn_ps5.a)",
+        "code": "Código recompilado (liborbitals_code_ps5.a)",
+        "shaders": "Paquete indexado de shaders (orbitals_shaders.pack)",
+        "eboot": f"FSELF firmado (out/{TITLE_ID}/eboot.bin)",
+        "dotnet": ".NET SDK (pre-traducción offline de shaders)",
+        "pyqt6": "PyQt6 (interfaz gráfica)",
+        "ready": "LISTO",
+        "missing": "FALTANTE",
+        "built": "COMPILADO",
+        "not_built": "NO COMPILADO",
+        "available": "DISPONIBLE",
+        "layout_header": f"Estructura de Rutas en PS5 ({TITLE_ID}):",
+        "need_game_dir": "ERROR: --game-dir (o ORBITALS_GAME_DIR) es obligatorio para --build.",
+        "need_sdk_env": "ERROR: No se encontró un SDK de PS5 válido en {path}. Define ORBITALS_PS5_SDK_SRC.",
+        "need_upstream_env": "ERROR: No se encontró OrbitalsPCRecomp válido en {path}. Define ORBITALS_UPSTREAM_SRC.",
+        "build_done": "Compilación + arte + Orbitals.ini completados:",
+        "deploy_done": "Resumen de despliegue",
+        "no_action": "Indica --check, --show-layout, --build o --deploy-ftp <IP>. Usa --help.",
+    },
+}
+
+
+def collect_readiness() -> dict[str, Any]:
+    sdk_dir = resolve_sdk_dir()
+    upstream_root = resolve_upstream_root()
+    return {
+        "sdk": {"ok": _is_valid_sdk(sdk_dir), "path": str(sdk_dir)},
+        "upstream": {"ok": _is_valid_upstream(upstream_root), "path": str(upstream_root)},
+        "caps": {"ok": CAPS_PATH.is_file(), "path": str(CAPS_PATH)},
+        "runtime": {"ok": RUNTIME_ARCHIVE.is_file(), "path": str(RUNTIME_ARCHIVE)},
+        "nvn": {"ok": NVN_ARCHIVE.is_file(), "path": str(NVN_ARCHIVE)},
+        "code": {"ok": CODE_ARCHIVE.is_file(), "path": str(CODE_ARCHIVE)},
+        "shaders": {"ok": SHADER_PACK.is_file(), "path": str(SHADER_PACK)},
+        "eboot": {"ok": VULKAN_EBOOT.is_file(), "path": str(VULKAN_EBOOT)},
+        "dotnet": {"ok": bool(shutil.which("dotnet")), "path": shutil.which("dotnet") or ""},
+        "pyqt6": {"ok": importlib.util.find_spec("PyQt6") is not None, "path": "PyQt6"},
+    }
+
+
+def format_readiness(status: dict[str, Any], lang: str = "es") -> str:
+    msg = MESSAGES["es" if lang == "es" else "en"]
+    lines = [msg["check_header"], "=" * len(msg["check_header"])]
+    for key in ("sdk", "upstream", "caps", "runtime", "nvn", "code", "shaders", "eboot", "dotnet", "pyqt6"):
+        info = status[key]
+        if key in ("runtime", "nvn", "code", "shaders", "eboot"):
+            tag = msg["built"] if info["ok"] else msg["not_built"]
+        elif key in ("dotnet", "pyqt6"):
+            tag = msg["available"] if info["ok"] else msg["missing"]
+        else:
+            tag = msg["ready"] if info["ok"] else msg["missing"]
+        lines.append(f"  [{tag:12s}] {msg[key]}")
+    return "\n".join(lines)
+
+
+def format_ps5_layout(lang: str = "es") -> str:
+    msg = MESSAGES["es" if lang == "es" else "en"]
+    return "\n".join(
+        [
+            msg["layout_header"],
+            f"{REMOTE_TITLE_ROOT}/",
+            "├── eboot.bin",
+            "├── sce_module/",
+            "│   └── libc.prx",
+            "└── sce_sys/",
+            "    ├── icon0.png       (512x512)",
+            "    ├── pic0.dds        (3840x2160 DX10 BC7_UNORM)",
+            "    ├── pic1.dds        (3840x2160 DX10 BC7_UNORM)",
+            "    └── param.json      (1 GiB FMEM, uploaded strictly LAST)",
+            f"{REMOTE_DATA_ROOT}/",
+            "├── Orbitals.ini",
+            "├── Orbitals_data/",
+            "│   ├── exefs/",
+            "│   ├── romfs/",
+            "│   └── ent_table.bin   (28.5 MiB DMEM entry table)",
+            "├── Orbitals_nvn/",
+            "│   ├── cache/",
+            "│   │   └── orbitals_shaders.pack  (NXSPACK1 indexed SPIR-V)",
+            "│   └── vk/",
+            "├── logs/",
+            "└── saves/              (PROTECTED — per-user PS5 save isolation)",
+        ]
+    )
+
+
+def run_full_build(
+    *,
+    game_dir: Path,
+    title_dir: Path,
+    resolution: str = "1080",
+    ue_fps: int = 60,
+    jobs: int = 8,
+    artwork_options: ArtworkOptions | None = None,
+    lang: str = "es",
+) -> Path:
+    """Run full Orbitals PS5-Port pipeline: extract -> code -> nvn -> link -> assets."""
+    msg = MESSAGES["es" if lang == "es" else "en"]
+    sdk_dir = resolve_sdk_dir()
+    upstream_root = resolve_upstream_root()
+    if not _is_valid_sdk(sdk_dir):
+        raise RuntimeError(msg["need_sdk_env"].format(path=sdk_dir))
+    if not _is_valid_upstream(upstream_root):
+        raise RuntimeError(msg["need_upstream_env"].format(path=upstream_root))
+
+    resolved_game = resolve_game_source(game_dir, cache_root=PROJECT_ROOT / "build" / "game_data")
+    title_dir.mkdir(parents=True, exist_ok=True)
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(PROJECT_ROOT / "scripts" / "gen_orbitals_code_ps5.py"),
+            "--upstream",
+            str(upstream_root),
+            "--game-data",
+            str(resolved_game),
+            "--sdk",
+            str(sdk_dir),
+            "-O",
+            "z",
+            "--jobs",
+            str(jobs),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            str(PROJECT_ROOT / "scripts" / "build_nvn_ps5.py"),
+            "--upstream",
+            str(upstream_root),
+            "--sdk",
+            str(sdk_dir),
+            "--jobs",
+            str(jobs),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            str(PROJECT_ROOT / "scripts" / "build_orbitals_ps5.py"),
+            "--upstream",
+            str(upstream_root),
+            "--sdk",
+            str(sdk_dir),
+            "--out-dir",
+            str(title_dir),
+            "--jobs",
+            str(jobs),
+        ],
+        check=True,
+    )
+
+    asset_cmd = [
+        sys.executable,
+        str(PROJECT_ROOT / "scripts" / "prepare_ps5_assets.py"),
+        "--sdk",
+        str(sdk_dir),
+        "--out-dir",
+        str(title_dir),
+        "--resolution",
+        resolution,
+        "--ue-fps",
+        str(ue_fps),
+    ]
+    if artwork_options and artwork_options.cover_image:
+        asset_cmd += ["--cover", str(artwork_options.cover_image)]
+    if artwork_options and artwork_options.logo_image:
+        asset_cmd += ["--logo", str(artwork_options.logo_image)]
+    subprocess.run(asset_cmd, check=True)
+    return title_dir
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="ps5-orbitals-builder",
+        description=f"PS5OrbitalsBuilder v{__version__} — Bilingual ES/EN CLI for Orbitals PS5-Port ({TITLE_ID}).",
+    )
+    p.add_argument("--lang", choices=("es", "en"), default="es")
+    p.add_argument("--check", action="store_true", help="Verify PS5 SDK, upstream repo, and build artifacts.")
+    p.add_argument("--json", action="store_true", help="Emit --check output as JSON.")
+    p.add_argument("--show-layout", action="store_true", help="Print on-console PS5 paths.")
+    p.add_argument("--build", action="store_true", help="Run full Orbitals PS5 build + artwork + Orbitals.ini.")
+    p.add_argument("--artwork-only", action="store_true", help="Generate icon0.png + 4K BC7 pic0/pic1.dds only.")
+    p.add_argument("--game-dir", type=Path, default=None, help="Game dump folder or .nup/.xci/.nsp archive.")
+    p.add_argument("--title-dir", type=Path, default=default_title_dir(), help="Output PPSA99201 directory.")
+    p.add_argument("--resolution", choices=("1080", "1440", "2160"), default="1080")
+    p.add_argument("--ue-fps", type=int, default=60)
+    p.add_argument("--jobs", type=int, default=8)
+    p.add_argument("--cover-image", type=Path, default=None)
+    p.add_argument("--logo-image", type=Path, default=None)
+    p.add_argument("--deploy-ftp", metavar="PS5_IP", default=None, help="Deploy safely via FTP (saves protected).")
+    p.add_argument("--ftp-port", type=int, default=2121)
+    p.add_argument("--include-shaders", action="store_true", help="Also upload orbitals_shaders.pack.")
+    p.add_argument("--shader-cache-dir", type=Path, default=default_shaders_dir())
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    msg = MESSAGES[args.lang]
+    did_any = False
+
+    if args.check:
+        did_any = True
+        st = collect_readiness()
+        print(json.dumps(st, indent=2) if args.json else format_readiness(st, args.lang))
+
+    if args.show_layout:
+        did_any = True
+        print(format_ps5_layout(args.lang))
+
+    art_opts = (
+        ArtworkOptions(cover_image=args.cover_image, logo_image=args.logo_image)
+        if (args.cover_image or args.logo_image)
+        else None
+    )
+
+    if args.artwork_only:
+        did_any = True
+        sce_sys = args.title_dir / "sce_sys"
+        generate_orbitals_artwork(sce_sys, options=art_opts)
+        if args.cover_image and args.cover_image.is_file():
+            generate_ps5_home_dds(sce_sys, cover_image=args.cover_image, logo_image=args.logo_image)
+        print(f"[ok] Artwork written to {sce_sys}")
+
+    if args.build:
+        did_any = True
+        game_dir = args.game_dir or (
+            Path(os.environ["ORBITALS_GAME_DIR"]) if os.environ.get("ORBITALS_GAME_DIR") else None
+        )
+        if game_dir is None:
+            print(msg["need_game_dir"], file=sys.stderr)
+            return 2
+        out = run_full_build(
+            game_dir=game_dir,
+            title_dir=args.title_dir,
+            resolution=args.resolution,
+            ue_fps=args.ue_fps,
+            jobs=args.jobs,
+            artwork_options=art_opts,
+            lang=args.lang,
+        )
+        print(f"{msg['build_done']} {out}")
+
+    if args.deploy_ftp:
+        did_any = True
+        res = deploy_full_title(
+            args.deploy_ftp,
+            port=args.ftp_port,
+            title_dir=args.title_dir,
+            shader_cache_dir=args.shader_cache_dir,
+            game_dir=args.game_dir,
+            include_shaders=args.include_shaders,
+            force=args.force,
+            dry_run=args.dry_run,
+            progress_cb=print,
+        )
+        print(f"{msg['deploy_done']}: uploaded={len(res.uploaded)} skipped={len(res.skipped)}")
+
+    if not did_any:
+        print(msg["no_action"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

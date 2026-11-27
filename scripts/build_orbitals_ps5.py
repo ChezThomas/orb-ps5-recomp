@@ -1,0 +1,550 @@
+#!/usr/bin/env python3
+# orbitals-ps5-recomp — Cross-compile OrbitalsPCRecomp runtime for PS5 & link eboot.bin (PPSA99201).
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Builds liborbitals_rt_ps5.a without modifying upstream OrbitalsPCRecomp, then links & signs
+out/PPSA99201/eboot.bin with libnvn_ps5.a + liborbitals_code_ps5.a + PS5 SDK RADV."""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_UPSTREAM = PROJECT_ROOT.parent / "orbitals-pc-recomp"
+SDK_ROOT = PROJECT_ROOT / "third_party" / "ps5-sdk"
+PS5_DIR = PROJECT_ROOT / "ps5"
+TITLE_ID = "PPSA99201"
+PS5_CODE_BASE = 0x40000000
+
+RUNTIME_CORE = [
+    "plat",
+    "mem",
+    "kernel",
+    "ipc",
+    "svc_core",
+    "audio",
+    "svc_hid",
+    "svc_fs",
+    "svc_vi",
+    "nvdrv",
+    "svc_ns2",
+    "sm86",
+    "gpu",
+    "gpu_engines",
+    "gpu_3d",
+    "loader",
+    "main",
+    "nvn_hook",
+    "nvn_glue",
+    "orbitals_settings",
+    "orbitals_input",
+    "orbitals_buttons",
+    "host1x",
+    "gpu_nogl",
+    "shader_proc",
+    "edenvk_stub",
+]
+
+
+def write_if_changed(path: Path, text: str) -> None:
+    if path.is_file() and path.read_text(encoding="utf-8") == text:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def compute_code_contract(upstream: Path) -> str:
+    """Compute a stable SWR_CODE_CONTRACT hash (matches switchrecomp.py style)."""
+    h = hashlib.sha256()
+    for rel in ("runtime/module_abi.h", "runtime/cpu.h"):
+        p = upstream / rel
+        if p.is_file():
+            h.update(p.read_bytes())
+    return h.hexdigest()
+
+
+def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
+    """Stage minimal PS5 overrides into build/runtime_ps5/staged/ without touching upstream."""
+    rt = upstream / "runtime"
+    staged_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1) rt.h: PS5 FW 13.59 verified 3-window identity VA layout (129 GiB mapped inside 256 GiB):
+    #      W1 [  1,   2) GiB: CODE (AS_BASE=0x40000000)
+    #      W2 [ 64,  80) GiB: HEAP (HEAP_BASE=0x1000000000, 12 GiB Switch 2 heap region)
+    #      W3 [144, 256) GiB: ALIAS (64 GiB) + STACK (4 GiB) + KERN (16 GiB)
+    #    Strictly below RADV device memory [256, 512) GiB and well inside Switch 2's 39-bit AS.
+    rt_h = (rt / "rt.h").read_text(encoding="utf-8")
+    rt_h_patched = rt_h.replace(
+        "#define AS_SIZE        0x2000000000ull",
+        "#define AS_SIZE        0x4000000000ull",
+        1,
+    ).replace(
+        "#define AS_BASE        0x08000000ull",
+        f"#define AS_BASE        0x{PS5_CODE_BASE:08X}ull",
+        1,
+    ).replace(
+        "#define HEAP_BASE      0x100000000ull",
+        "#define HEAP_BASE      0x1000000000ull",
+        1,
+    )
+    write_if_changed(staged_dir / "rt.h", rt_h_patched)
+
+    # 1b) mem.c: place alias/stack/kern in W3 [144, 256) GiB and mark OS/RADV/heap holes MS_INACCESSIBLE
+    mem_c = (rt / "mem.c").read_text(encoding="utf-8")
+    mem_c = mem_c.replace(
+        "u64 g_alias_size=0x1000000000ull, g_stack_base=0x1300000000ull, g_kern_base=0x1400000000ull, g_kern_end=0x1800000000ull;",
+        "u64 g_alias_size=0x1000000000ull, g_stack_base=0x3400000000ull, g_kern_base=0x3500000000ull, g_kern_end=0x3900000000ull;",
+        1,
+    ).replace(
+        "u64 g_heap_region=0x200000000ull, g_alias_base=0x300000000ull;",
+        "u64 g_heap_region=0x200000000ull, g_alias_base=0x2400000000ull;",
+        1,
+    ).replace(
+        "  g_alias_base=HEAP_BASE+g_heap_region;",
+        "  g_alias_base=0x2400000000ull; /* PS5 W3 [144,256)GiB */",
+        1,
+    ).replace(
+        'MemBlock h={0x7FFE0000ull,0x10000,MS_INACCESSIBLE,0,0,0,0}; ins_at(0,h); LOG("memory: identity mapped, guest address == host address\\n"); return; }',
+        'MemBlock h0={0x7FFE0000ull,0x10000,MS_INACCESSIBLE,0,0,0,0}; ins_at(0,h0); '
+        'MemBlock h1={0x0080000000ull,0x0F80000000ull,MS_INACCESSIBLE,0,0,0,0}; ins_at(1,h1); '
+        'MemBlock h2={0x1400000000ull,0x1000000000ull,MS_INACCESSIBLE,0,0,0,0}; ins_at(2,h2); '
+        'LOG("memory: PS5 3-window identity mapped [1,2)G + [64,80)G + [144,256)G\\n"); return; }',
+        1,
+    )
+    write_if_changed(staged_dir / "mem.c", mem_c)
+
+    # 2) plat.c: PS5 VM, FreeBSD ucontext mc_rip, 4 MiB thread stack cap, DMEM pread backing, no zenity spawn
+    plat_c = (rt / "plat.c").read_text(encoding="utf-8")
+    plat_c = '#include "orbitals_plat_ps5.h"\n' + plat_c
+    plat_c = plat_c.replace(
+        "int plat_thread(PThreadFn fn, void* arg, size_t stack){\n"
+        "  TArg* a=malloc(sizeof *a); a->fn=fn; a->arg=arg; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at,stack);",
+        "int plat_thread(PThreadFn fn, void* arg, size_t stack){\n"
+        "  if(stack < ORBITALS_PS5_MIN_STACK_B) stack = ORBITALS_PS5_MIN_STACK_B;\n"
+        "  if(stack > ORBITALS_PS5_GUEST_STACK_B) stack = ORBITALS_PS5_GUEST_STACK_B;\n"
+        "  TArg* a=malloc(sizeof *a); a->fn=fn; a->arg=arg; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at,stack);",
+        1,
+    )
+    plat_c = plat_c.replace(
+        "u8* plat_vm_reserve(u64 size){ void* p=mmap(NULL,size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0); return p==MAP_FAILED? NULL : (u8*)p; }",
+        "u8* plat_vm_reserve(u64 size){ return (u8*)orbitals_vm_reserve_any(size); }",
+        1,
+    )
+    plat_c = plat_c.replace(
+        "void plat_vm_readonly(u8* p, u64 size){ mprotect(p,size,PROT_READ); }\n"
+        "int plat_vm_commit(u8* p, u64 size){ return mprotect(p,size,PROT_READ|PROT_WRITE); }",
+        "void plat_vm_readonly(u8* p, u64 size){ (void)orbitals_vm_protect(p,size,1); }\n"
+        "int plat_vm_commit(u8* p, u64 size){ return orbitals_vm_commit(p,size); }",
+        1,
+    )
+    plat_c = plat_c.replace(
+        "  void* a=mmap((void*)AS_BASE,AS_SIZE-AS_BASE,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);\n"
+        "  if(a!=(void*)AS_BASE){ if(a!=MAP_FAILED) munmap(a,AS_SIZE-AS_BASE); fatal(\"Could not reserve the game's addresses (%llx-%llx) for renderer=vulkan.\",(unsigned long long)AS_BASE,(unsigned long long)AS_SIZE); }\n"
+        "  /* page 0 zeroed, as in the normal mode: games read NULL+offset and expect 0. Linux only allows it when\n"
+        "     vm.mmap_min_addr is 0 (sudo sysctl vm.mmap_min_addr=0); otherwise those reads crash */\n"
+        "  { void* z=mmap((void*)0,0x10000,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);\n"
+        "    if(z!=(void*)0){ if(z!=MAP_FAILED) munmap(z,0x10000); WARN(\"memory: page 0 can't be mapped (vm.mmap_min_addr is not 0): a game that reads through a NULL pointer will crash; run  sudo sysctl vm.mmap_min_addr=0  to allow it\\n\"); }\n"
+        "    else LOG(\"memory: page 0 mapped (NULL reads give 0)\\n\"); }",
+        "  if(!orbitals_vm_reserve_identity(AS_BASE, AS_SIZE-AS_BASE)){\n"
+        "    fatal(\"PS5: could not reserve guest identity range (%llx-%llx) for renderer=vulkan.\",(unsigned long long)AS_BASE,(unsigned long long)AS_SIZE);\n"
+        "  }\n"
+        "  LOG(\"memory: PS5 DMEM identity range reserved (%llx-%llx)\\n\",(unsigned long long)AS_BASE,(unsigned long long)AS_SIZE);",
+        1,
+    )
+    plat_c = plat_c.replace(
+        "void plat_vm_decommit(u8* p, u64 size){ madvise(p,size,MADV_DONTNEED); mprotect(p,size,PROT_NONE); }",
+        "void plat_vm_decommit(u8* p, u64 size){ (void)orbitals_vm_decommit(p,size); }",
+        1,
+    )
+    plat_c = plat_c.replace(
+        "int plat_pread(FILE* f, void* buf, u64 size, u64 off){ return (int)pread(fileno(f),buf,size,(off_t)off); }",
+        "int plat_pread(FILE* f, void* buf, u64 size, u64 off){ (void)orbitals_vm_back_range((uint64_t)(uintptr_t)buf, size, 1); return (int)pread(fileno(f),buf,size,(off_t)off); }",
+        1,
+    )
+    plat_c = plat_c.replace("uc->uc_mcontext.gregs[REG_RIP]", "uc->uc_mcontext.mc_rip")
+    plat_c = plat_c.replace("((ucontext_t*)uc)->uc_mcontext.gregs[REG_RIP]", "((ucontext_t*)uc)->uc_mcontext.mc_rip")
+    plat_c = plat_c.replace("#include <spawn.h>\n#include <sys/wait.h>", "/* PS5: no spawn/wait */")
+    plat_c = re.sub(
+        r"static void reap\(void\* p\)\{.*?void plat_message\(const char\* text, int error, int wait\)\{.*?\n  if\(wait\) reap\(\(void\*\)\(size_t\)pid\); else plat_thread\(reap,\(void\*\)\(size_t\)pid,1u<<20\); \}",
+        "void plat_message(const char* text, int error, int wait){ (void)error; (void)wait; if(text) orbitals_ps5_klog(text); }",
+        plat_c,
+        count=1,
+        flags=re.S,
+    )
+    plat_c = plat_c.replace(
+        "void plat_install_crash_handler(void){\n"
+        "  struct sigaction sa; memset(&sa,0,sizeof sa); sa.sa_sigaction=sighandler; sa.sa_flags=SA_SIGINFO|SA_ONSTACK;\n"
+        "  static char altstack[65536]; stack_t ss; ss.ss_sp=altstack; ss.ss_size=sizeof altstack; ss.ss_flags=0; sigaltstack(&ss,NULL);\n"
+        "  sigaction(SIGSEGV,&sa,NULL); sigaction(SIGBUS,&sa,NULL); sigaction(SIGILL,&sa,NULL); sigaction(SIGFPE,&sa,NULL); }",
+        "void plat_install_crash_handler(void){ orbitals_vm_install_fault_handlers(); }",
+        1,
+    )
+    write_if_changed(staged_dir / "plat.c", plat_c)
+
+    # 3) audio.c: replace SDL2 dlopen backend with PS5 libSceAudioOut 240<->256 ring
+    audio_c = (rt / "audio.c").read_text(encoding="utf-8")
+    audio_c = '#include "orbitals_plat_ps5.h"\n' + audio_c
+    audio_c = re.sub(
+        r"/\* SDL2 is optional and loaded at run time.*?\n#endif",
+        "static void device_close(void){ orbitals_audio_ps5_close(); }\n"
+        "static int host_open(void){ return orbitals_audio_ps5_open(); }\n"
+        "#endif",
+        audio_c,
+        count=1,
+        flags=re.S,
+    )
+    audio_c = audio_c.replace(
+        "while(sdl.queued(device)>48000*4/20 && !audio_stopping()) plat_sleep_ns(1000000);",
+        "while(orbitals_audio_ps5_queued_bytes()>48000*4/20 && !audio_stopping()) plat_sleep_ns(1000000);",
+        1,
+    )
+    audio_c = audio_c.replace(
+        "while(sdl.queue(device,dst,frames*4)!=0 && !audio_stopping()) plat_sleep_ns(5000000);",
+        "while(orbitals_audio_ps5_write_s16(dst,frames)!=0 && !audio_stopping()) plat_sleep_ns(2000000);",
+        1,
+    )
+    write_if_changed(staged_dir / "audio.c", audio_c)
+
+    # 4) main.c: share swr_interp_entry with statically linked module.c & wire swr_dynamic_calls statically
+    main_c = (rt / "main.c").read_text(encoding="utf-8")
+    main_c = main_c.replace("GuestFn swr_interp_entry;", "extern GuestFn swr_interp_entry;", 1)
+    main_c = main_c.replace(
+        "int code_dynamic_call(u64 pc){\n"
+        "  const u64* l= g_code_dl? (const u64*)plat_dl_sym(g_code_dl,\"swr_dynamic_calls\") : NULL;\n"
+        "  for(;l && *l;l++) if(*l==pc) return 1;\n"
+        "  return 0;\n"
+        "}",
+        "extern const u64 swr_dynamic_calls[] __attribute__((weak));\n"
+        "int code_dynamic_call(u64 pc){\n"
+        "  const u64* l= g_code_dl? (const u64*)plat_dl_sym(g_code_dl,\"swr_dynamic_calls\") : swr_dynamic_calls;\n"
+        "  for(;l && *l;l++) if(*l==pc) return 1;\n"
+        "  return 0;\n"
+        "}",
+        1,
+    )
+    write_if_changed(staged_dir / "main.c", main_c)
+
+    # 5) nvn_glue.c: FreeBSD pthread_getthreadid_np & pthread_set_name_np (no Linux SYS_gettid)
+    glue_c = (rt / "nvn_glue.c").read_text(encoding="utf-8")
+    glue_c = glue_c.replace("#include <sys/syscall.h>", "#include <pthread_np.h>", 1)
+    glue_c = glue_c.replace("return (u32)syscall(SYS_gettid);", "return (u32)pthread_getthreadid_np();", 1)
+    glue_c = glue_c.replace("pthread_setname_np(pthread_self(),b);", "pthread_set_name_np(pthread_self(),b);", 1)
+    write_if_changed(staged_dir / "nvn_glue.c", glue_c)
+
+    # 6) nvn_hook.c: remove posix_spawnp & <spawn.h> on PS5 (always offline cache)
+    hook_c = (rt / "nvn_hook.c").read_text(encoding="utf-8")
+    hook_c = hook_c.replace("#include <spawn.h>", "/* PS5: no spawn.h */")
+    hook_c = hook_c.replace(
+        "if(!posix_spawnp(&p,py,NULL,NULL,av,environ)) started=1; else LOG(\"nvn: the live shader translator didn't start: is python3 there?\\n\");",
+        "(void)p; (void)av; (void)environ; LOG(\"nvn: offline pre-translated shader cache mode (PS5)\\n\");",
+        1,
+    )
+    write_if_changed(staged_dir / "nvn_hook.c", hook_c)
+
+    # 7) svc_fs.c: isolate per-user PS5 saves under /data/orbitals-ps5/saves/user_<uid_hex>/<kind>
+    fs_c = (rt / "svc_fs.c").read_text(encoding="utf-8")
+    fs_c = fs_c.replace(
+        'snprintf(p,sizeof p,"%ssave/%s",g_datadir,kind);',
+        '{ const char* ps5_sv=getenv("ORBITALS_PS5_SAVE_DIR"); if(ps5_sv && *ps5_sv) snprintf(p,sizeof p,"%s/%s",ps5_sv,kind); else snprintf(p,sizeof p,"%ssave/%s",g_datadir,kind); }',
+        1,
+    )
+    write_if_changed(staged_dir / "svc_fs.c", fs_c)
+
+    # 8) shader_proc.c: avoid fork/exec if referenced (check if needed)
+    sp_c = (rt / "shader_proc.c").read_text(encoding="utf-8")
+    if "posix_spawn" in sp_c or "fork(" in sp_c:
+        # Provide minimal headless stubs since PS5 uses Vulkan NVN (never OpenGL shader_proc)
+        write_if_changed(
+            staged_dir / "shader_proc.c",
+            "/* PS5: OpenGL shader helper process unused under Vulkan NVN */\n"
+            "#include \"rt.h\"\n"
+            "int g_shader_proc = 0;\n"
+            "void shader_proc_init(void) {}\n"
+            "void shader_proc_shutdown(void) {}\n"
+            "int shader_proc_compile(const char* a, const char* b, u8** c, u32* d, u32* e){ (void)a;(void)b;(void)c;(void)d;(void)e; return -1; }\n"
+            "int shader_proc_compile_cs(const char* a, u8** b, u32* c, u32* d){ (void)a;(void)b;(void)c;(void)d; return -1; }\n",
+        )
+    return staged_dir
+
+
+def runtime_source_cflags(
+    base_cflags: list[str],
+    src: Path,
+    staged_dir: Path,
+    ps5_dir: Path = PS5_DIR,
+) -> list[str]:
+    """Build per-TU cflags, forcing staged PS5 rt.h for all upstream/staged RUNTIME_CORE TUs.
+
+    Clang resolves `#include "rt.h"` in the including file's own directory before `-I` flags,
+    so unstaged upstream `.c` files (e.g. `svc_core.c`, `kernel.c`) and staged files that
+    include upstream headers (e.g. `audio.c` -> `audio.h` -> `rt.h`) would otherwise pick up
+    upstream's 128 GiB `AS_SIZE` / `0x08000000` `AS_BASE` / `0x100000000` `HEAP_BASE`.
+    Pre-including `staged_dir/rt.h` defines `SWR_RT_H` first across every TU.
+    """
+    flags = list(base_cflags)
+    if src.resolve().parent != ps5_dir.resolve():
+        if "-D_GNU_SOURCE" not in flags:
+            flags.append("-D_GNU_SOURCE")
+        flags.extend(["-include", str(staged_dir / "rt.h")])
+    return flags
+
+
+def build_runtime(upstream: Path, out_dir: Path, sdk_root: Path, jobs: int) -> Path:
+    kit = sdk_root / "kit"
+    tools = sdk_root / "tools" / "bin"
+    info = json.loads((kit / "kit.json").read_text(encoding="utf-8"))
+    place = lambda s: s.replace("{kit}", str(kit))
+
+    clang = str(tools / "clang")
+    ar = str(tools / "llvm-ar") if (tools / "llvm-ar").is_file() else (shutil.which("llvm-ar") or "ar")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    staged_dir = stage_runtime_sources(upstream, out_dir / "staged")
+    rt_dir = upstream / "runtime"
+    contract = compute_code_contract(upstream)
+
+    target_flags = [place(f) for f in info["target_flags"]]
+    cflags = target_flags + [
+        "-std=gnu17",
+        "-march=znver2",
+        "-mfma",
+        "-ffp-contract=off",
+        "-O2",
+        "-g0",
+        "-w",
+        "-fno-strict-aliasing",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-DSWR_HAVE_NVN=1",
+        "-DSWR_NO_H264=1",
+        "-DSWR_NO_OPUS=1",
+        '-DSWR_RELEASE="0.1.5-ps5"',
+        f'-DSWR_CODE_CONTRACT="{contract}"',
+        f"-I{staged_dir}",
+        f"-I{PS5_DIR}",
+        f"-I{rt_dir}",
+    ]
+
+    sources: list[Path] = []
+    for name in RUNTIME_CORE:
+        st = staged_dir / f"{name}.c"
+        sources.append(st if st.is_file() else (rt_dir / f"{name}.c"))
+    for ps5_src in (
+        "orbitals_vm_ps5.c",
+        "orbitals_audio_ps5.c",
+        "orbitals_backend_ps5.c",
+        "orbitals_watchdog_ps5.c",
+        "orbitals_entry_ps5.c",
+    ):
+        sources.append(PS5_DIR / ps5_src)
+
+    t0 = time.time()
+
+    def _compile_one(src: Path) -> tuple[Path, str | None]:
+        obj = out_dir / (src.stem + ".o")
+        tu_cflags = runtime_source_cflags(cflags, src, staged_dir, PS5_DIR)
+        cmd = [clang, *tu_cflags, "-c", str(src), "-o", str(obj)]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            return obj, f"{src}:\n{(res.stdout + res.stderr)[-3000:]}"
+        return obj, None
+
+    print(f"[rt] Cross-compiling {len(sources)} runtime + PS5 files (jobs={jobs})...")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
+        results = list(ex.map(_compile_one, sources))
+
+    bad = [err for _, err in results if err]
+    if bad:
+        print("\n".join(bad[:5]), file=sys.stderr)
+        raise SystemExit(f"[rt] {len(bad)} runtime files failed to compile")
+
+    objs = [obj for obj, _ in results]
+    lib = out_dir / "liborbitals_rt_ps5.a"
+    rsp = out_dir / "rt_objs.rsp"
+    rsp.write_text("\n".join(f'"{o.as_posix()}"' for o in objs) + "\n", encoding="utf-8")
+    tmp = out_dir / "liborbitals_rt_ps5.a.tmp"
+    tmp.unlink(missing_ok=True)
+    subprocess.run([ar, "rcs", str(tmp), f"@{rsp}"], check=True)
+    tmp.replace(lib)
+    print(f"[ok] {lib} ready ({len(objs)} objects, {lib.stat().st_size / (1024*1024):.1f} MiB, {time.time() - t0:.1f}s)")
+    return lib
+
+
+def link_and_sign(
+    rt_lib: Path,
+    nvn_lib: Path,
+    code_lib: Path,
+    sdk_root: Path,
+    out_dir: Path,
+) -> Path:
+    kit = sdk_root / "kit"
+    tools = sdk_root / "tools" / "bin"
+    info = json.loads((kit / "kit.json").read_text(encoding="utf-8"))
+    place = lambda s: s.replace("{kit}", str(kit))
+
+    lld = str(tools / "ld.lld")
+    nm = str(tools / "llvm-nm")
+    native_tool = str(tools / "ps5-native-tool")
+
+    lk = info["link"]
+    sdk_lib = kit / "sdk" / "target" / "lib"
+    stubs = [str(kit / "lib" / "stubs" / n) for n in ("libSceAgc.so", "libSceAgcDriver.so")]
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    link_dir = PROJECT_ROOT / "build" / "link_ps5"
+    link_dir.mkdir(parents=True, exist_ok=True)
+    elf = link_dir / "orbitals-ps5.elf"
+    eboot_elf = link_dir / "eboot.elf.new"
+    fself = out_dir / "eboot.bin"
+
+    link_args = (
+        [
+            "-m",
+            "elf_x86_64",
+            "-pie",
+            "--eh-frame-hdr",
+            "-z",
+            "max-page-size=0x4000",
+            "-mllvm",
+            "-emulated-tls",
+            "-T",
+            str(PS5_DIR / "ps5-orbitals.ld"),
+            "-L",
+            str(kit / "link" / "native"),
+        ]
+        + [place(a) for a in lk["flags"]]
+        + [
+            "--version-script",
+            str(kit / "link" / "native" / "app-symbols.map"),
+            "--exclude-libs=ALL",
+            "--gc-sections",
+            "-e",
+            "_start",
+            "-o",
+            str(elf),
+            str(kit / "obj" / "app_crt.o"),
+            "--whole-archive",
+            str(rt_lib),
+            "--no-whole-archive",
+            str(nvn_lib),
+            str(code_lib),
+        ]
+        + stubs
+        + [place(a) for a in lk["inputs"]]
+        + ["--as-needed"]
+        + sorted(str(sdk_lib / f) for f in os.listdir(sdk_lib) if f.endswith(".so"))
+        + ["--hash-style=gnu"]
+    )
+    rsp = link_dir / "link.rsp"
+    rsp.write_text("\n".join(f'"{a}"' for a in link_args) + "\n", encoding="utf-8")
+
+    t0 = time.time()
+    print(f"[ld] Linking {elf} ...")
+    res = subprocess.run([lld, f"@{rsp}"], capture_output=True, text=True)
+    if res.returncode != 0:
+        print(res.stdout[-4000:], file=sys.stderr)
+        print(res.stderr[-4000:], file=sys.stderr)
+        raise SystemExit(f"ld.lld failed (rc={res.returncode})")
+
+    exported = set((kit / "link" / "exported.txt").read_text(encoding="utf-8").split())
+
+    def undefined(kinds: tuple[str, ...]) -> list[str]:
+        nm_res = subprocess.run([nm, "-D", "--undefined-only", str(elf)], capture_output=True, text=True, check=True)
+        syms: set[str] = set()
+        for ln in nm_res.stdout.splitlines():
+            parts = ln.split()
+            if len(parts) == 2 and parts[0] in kinds:
+                syms.add(parts[1].split("@", 1)[0])
+        return sorted(syms)
+
+    weak_unexported = [s for s in undefined(("w", "v")) if s not in exported]
+    if weak_unexported:
+        rsp.write_text("\n".join(f'"{a}"' for a in (link_args + [f"--defsym={s}=0" for s in weak_unexported])) + "\n", encoding="utf-8")
+        subprocess.run([lld, f"@{rsp}"], check=True)
+
+    unresolved = [s for s in undefined(("U",)) if s not in exported]
+    if unresolved:
+        print(f"[ERROR] Unresolved non-exported U symbols ({len(unresolved)}):\n  " + "\n  ".join(unresolved[:40]), file=sys.stderr)
+        raise SystemExit(1)
+
+    print(f"[ld] Linked {elf} ({elf.stat().st_size / (1024*1024):.1f} MiB, {time.time() - t0:.1f}s) — 0 unresolved U symbols!")
+
+    subprocess.run(
+        [
+            native_tool,
+            "link",
+            "--in",
+            str(elf),
+            "--out",
+            str(eboot_elf),
+            "--stub-dir",
+            str(sdk_lib),
+            "--stub",
+            str(kit / "lib" / "stubs" / "libSceAgc.so"),
+            "--stub",
+            str(kit / "lib" / "stubs" / "libSceAgcDriver.so"),
+            "--module-sdk",
+            "0x02000009",
+            "--companion-sdk",
+            "0x08050001",
+            "--file-name",
+            "eboot.elf",
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            native_tool,
+            "self",
+            "--sign",
+            "--in",
+            str(eboot_elf),
+            "--out",
+            str(fself),
+            "--magic",
+            "0x1D3D154F",
+        ],
+        check=True,
+    )
+    insp = subprocess.run([native_tool, "self", "--inspect", "--file", str(fself)], capture_output=True, text=True, check=True)
+    insp_text = (insp.stdout + "\n" + insp.stderr).strip()
+    print(insp_text)
+    if not re.search(r"\bvalid\b", insp_text, re.IGNORECASE) or re.search(r"\binvalid\b", insp_text, re.IGNORECASE):
+        raise SystemExit(f"Signed FSELF failed inspection:\n{insp_text}")
+
+    sce_mod_out = out_dir / "sce_module"
+    sce_mod_out.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(kit / "title" / "sce_module" / "libc.prx", sce_mod_out / "libc.prx")
+    print(f"[ok] Signed FSELF ready: {fself} ({fself.stat().st_size / (1024*1024):.1f} MiB)")
+    return fself
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Build Orbitals PS5 runtime and link eboot.bin.")
+    ap.add_argument("--upstream", type=Path, default=DEFAULT_UPSTREAM)
+    ap.add_argument("--sdk", type=Path, default=SDK_ROOT)
+    ap.add_argument("--runtime-only", action="store_true", help="Compile liborbitals_rt_ps5.a only (skip final link)")
+    ap.add_argument("--nvn-lib", type=Path, default=PROJECT_ROOT / "build" / "nvn_ps5" / "libnvn_ps5.a")
+    ap.add_argument("--code-lib", type=Path, default=PROJECT_ROOT / "build" / "game_obj_ps5" / "liborbitals_code_ps5.a")
+    ap.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "out" / TITLE_ID)
+    ap.add_argument("--jobs", type=int, default=6)
+    args = ap.parse_args(argv)
+
+    rt_lib = build_runtime(args.upstream.resolve(), PROJECT_ROOT / "build" / "runtime_ps5", args.sdk.resolve(), args.jobs)
+    if args.runtime_only:
+        return 0
+    link_and_sign(rt_lib, args.nvn_lib.resolve(), args.code_lib.resolve(), args.sdk.resolve(), args.out_dir.resolve())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

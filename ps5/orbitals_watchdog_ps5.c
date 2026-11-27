@@ -1,0 +1,92 @@
+/*
+ * orbitals-ps5-recomp — Golden Rule autonomous PS5 watchdog:
+ *   - /data/orbitals-ps5/exit.flag (100 ms poll -> clean _exit(0))
+ *   - /data/orbitals-ps5/snap.flag (triggers dm_gfx_shot_at(/data/orbitals-ps5/logs/snap.png))
+ *   - Periodic DMEM + FMEM + FPS telemetry to /data/orbitals-ps5/logs/orbitals_ps5.log
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#include "orbitals_plat_ps5.h"
+
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+extern void dm_gfx_shot_at(const char *path) __attribute__((weak));
+extern int32_t sceKernelUsleep(uint32_t microseconds);
+
+static _Atomic uint64_t g_frame_count = 0;
+static _Atomic int g_started = 0;
+static pthread_t g_wd_thread;
+
+void orbitals_ps5_watchdog_note_frame(uint64_t frame_count) {
+    atomic_store_explicit(&g_frame_count, frame_count, memory_order_relaxed);
+}
+
+static void *watchdog_main(void *arg) {
+    (void)arg;
+    uint64_t prev_frames = 0;
+    int ticks = 0;
+
+    for (;;) {
+        /* 1. Clean remote shutdown (Golden Rule 3.2) */
+        if (access(ORBITALS_PS5_EXIT_FLAG, F_OK) == 0) {
+            (void)unlink(ORBITALS_PS5_EXIT_FLAG);
+            orbitals_ps5_klog("[orbitals-ps5] exit.flag detected — exiting cleanly\n");
+            fflush(NULL);
+            _exit(0);
+        }
+
+        /* 2. Live swapchain screenshot (Golden Rule 3.5) */
+        if (access(ORBITALS_PS5_SNAP_FLAG, F_OK) == 0) {
+            (void)unlink(ORBITALS_PS5_SNAP_FLAG);
+            if (dm_gfx_shot_at != NULL) {
+                dm_gfx_shot_at(ORBITALS_PS5_SNAP_PATH);
+                orbitals_ps5_klog("[orbitals-ps5] snap.flag -> requested " ORBITALS_PS5_SNAP_PATH "\n");
+            } else {
+                orbitals_ps5_klog("[orbitals-ps5] snap.flag -> dm_gfx_shot_at unavailable\n");
+            }
+        }
+
+        /* 3. Periodic telemetry every 5 seconds (50 x 100 ms) */
+        if (++ticks >= 50) {
+            ticks = 0;
+            uint64_t cur_frames = atomic_load_explicit(&g_frame_count, memory_order_relaxed);
+            double fps = (double)(cur_frames - prev_frames) / 5.0;
+            prev_frames = cur_frames;
+
+            OrbitalsPs5Arena ar;
+            if (orbitals_mem_query_arena(&ar)) {
+                char buf[256];
+                snprintf(
+                    buf, sizeof buf,
+                    "[orbitals-ps5] telemetry frames=%llu fps=%.1f dmem_free=%lluMiB fmem_free=%lluMiB floor_ok=%d\n",
+                    (unsigned long long)cur_frames,
+                    fps,
+                    (unsigned long long)(ar.dmem_free_bytes >> 20),
+                    (unsigned long long)(ar.fmem_free_bytes >> 20),
+                    ar.floor_ok
+                );
+                orbitals_ps5_klog(buf);
+            }
+        }
+
+        (void)sceKernelUsleep(100000u); /* 100 ms */
+    }
+    return NULL;
+}
+
+void orbitals_ps5_watchdog_start(void) {
+    int expected = 0;
+    if (!atomic_compare_exchange_strong(&g_started, &expected, 1)) return;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, ORBITALS_PS5_MIN_STACK_B);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    (void)pthread_create(&g_wd_thread, &attr, watchdog_main, NULL);
+    pthread_attr_destroy(&attr);
+}

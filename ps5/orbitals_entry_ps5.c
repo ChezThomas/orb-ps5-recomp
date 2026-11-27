@@ -1,0 +1,74 @@
+/*
+ * orbitals-ps5-recomp — PS5 main() entry point & static module bridge.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#include "orbitals_plat_ps5.h"
+#include "module_abi.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+extern int32_t sceSystemServiceHideSplashScreen(void);
+extern int swr_main(int argc, char **argv);
+extern const SwrModule *swr_module(void);
+
+/* Satisfy runtime/main.c weak hook so dlopen() is bypassed completely on PS5. */
+const SwrModule *swr_module_static(void) {
+    return swr_module();
+}
+
+int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+
+    (void)sceSystemServiceHideSplashScreen();
+    (void)mkdir(ORBITALS_PS5_DATA_ROOT, 0777);
+    (void)mkdir(ORBITALS_PS5_LOGS_DIR, 0777);
+    (void)mkdir(ORBITALS_PS5_SAVES_ROOT, 0777);
+
+    char user_save[256] = {0};
+    if (orbitals_ps5_user_save_dir(user_save, sizeof user_save)) {
+        setenv("ORBITALS_PS5_SAVE_DIR", user_save, 1);
+    }
+
+    /* PS5 runtime & Vulkan NVN defaults (never override explicit env) */
+    setenv("SWR_GPU", "nvn", 0);
+    setenv("NXRT_GFX", "vulkan", 0);
+    setenv("SWR_NO_NXS_LIVE", "1", 0);
+    setenv("NXRT_SHADER_TOOL", "off", 0);
+    setenv("NXRT_VK_FLIGHT", "0", 0);           /* disable flight recorder overhead */
+    setenv("NXRT_VK_STAGING_MB", "128", 0);     /* avoid staging overflows in 2P UE5 scenes */
+    setenv("NXRT_VK_WB_GPU", "1", 0);           /* GPU compute writeback diff (frees Zen 2 CPU) */
+    setenv("NXRT_VK_DEFER", "1", 0);            /* record Vulkan CBs on dedicated thread */
+    setenv("NXRT_VK_RT_UNBIND_KEEP", "1", 0);   /* avoid redundant RADV render pass ends */
+    setenv("NXRT_VK_PHASES", "1", 0);           /* log per-phase NVN replay CPU timing */
+    setenv("NXRT_SHADER_CACHE", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/cache", 0);
+    setenv("NXRT_VK_CACHE_DIR", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/vk", 0);
+    setenv("ORBITALS_PS5_RES", "1920x1080", 0);
+
+    orbitals_ps5_klog("[orbitals-ps5] === Orbitals PS5-Port (PPSA99201) boot ===\n");
+    {
+        OrbitalsPs5Arena ar;
+        if (orbitals_mem_query_arena(&ar)) {
+            char buf[256];
+            snprintf(
+                buf, sizeof buf,
+                "[orbitals-ps5] boot memory: dmem_free=%llu/%lluMiB fmem_free=%lluMiB floor_ok=%d save=%s\n",
+                (unsigned long long)(ar.dmem_free_bytes >> 20),
+                (unsigned long long)(ar.dmem_total_bytes >> 20),
+                (unsigned long long)(ar.fmem_free_bytes >> 20),
+                ar.floor_ok,
+                user_save
+            );
+            orbitals_ps5_klog(buf);
+        }
+    }
+
+    orbitals_vm_install_fault_handlers();
+    orbitals_ps5_watchdog_start();
+
+    char *ps5_argv[2] = { (char *)(ORBITALS_PS5_DATA_ROOT "/Orbitals"), NULL };
+    return swr_main(1, ps5_argv);
+}

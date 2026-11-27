@@ -1,0 +1,141 @@
+/*
+ * orbitals-ps5-recomp — PS5 libSceAudioOut 48 kHz stereo S16 240<->256 ring backend.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#include "orbitals_plat_ps5.h"
+
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern int32_t sceAudioOutInit(void);
+extern int32_t sceAudioOutOpen(
+    int32_t user_id, int32_t type, int32_t index,
+    uint32_t len, uint32_t freq, uint32_t param
+);
+extern int32_t sceAudioOutOutput(int32_t handle, const void *ptr);
+extern int32_t sceAudioOutClose(int32_t handle);
+extern int32_t sceKernelUsleep(uint32_t microseconds);
+
+enum {
+    ORB_AUDIO_RING_CAP = 8192u,
+    ORB_AUDIO_RING_MASK = ORB_AUDIO_RING_CAP - 1u,
+    ORB_AUDIO_GRAIN = 256u,
+    ORB_AUDIO_FREQ = 48000u
+};
+
+static int16_t g_ring[ORB_AUDIO_RING_CAP * 2u];
+static _Atomic uint64_t g_wr = 0;
+static _Atomic uint64_t g_rd = 0;
+static _Atomic int g_stop = 0;
+static int32_t g_handle = -1;
+static pthread_t g_thread;
+static int g_has_thread = 0;
+static int g_inited = 0;
+
+static uint32_t ring_avail(void) {
+    uint64_t wr = atomic_load_explicit(&g_wr, memory_order_acquire);
+    uint64_t rd = atomic_load_explicit(&g_rd, memory_order_acquire);
+    if (wr <= rd) return 0u;
+    uint64_t d = wr - rd;
+    return d > ORB_AUDIO_RING_CAP ? ORB_AUDIO_RING_CAP : (uint32_t)d;
+}
+
+static void ring_drain(int16_t *out, uint32_t frames) {
+    uint64_t rd = atomic_load_explicit(&g_rd, memory_order_relaxed);
+    uint64_t wr = atomic_load_explicit(&g_wr, memory_order_acquire);
+    uint64_t avail = (wr >= rd) ? (wr - rd) : 0u;
+    uint32_t take = avail > frames ? frames : (uint32_t)avail;
+    if (take > 0) {
+        uint32_t start = (uint32_t)(rd & ORB_AUDIO_RING_MASK);
+        uint32_t first = ORB_AUDIO_RING_CAP - start;
+        if (first > take) first = take;
+        memcpy(out, &g_ring[start * 2u], (size_t)first * 4u);
+        if (take > first) {
+            memcpy(&out[first * 2u], &g_ring[0], (size_t)(take - first) * 4u);
+        }
+        atomic_store_explicit(&g_rd, rd + take, memory_order_release);
+    }
+    if (take < frames) {
+        memset(&out[take * 2u], 0, (size_t)(frames - take) * 4u);
+    }
+}
+
+static void *audio_drain_thread(void *arg) {
+    (void)arg;
+    _Alignas(64) int16_t grain[ORB_AUDIO_GRAIN * 2u];
+    while (!atomic_load_explicit(&g_stop, memory_order_acquire)) {
+        ring_drain(grain, ORB_AUDIO_GRAIN);
+        if (g_handle >= 0) {
+            (void)sceAudioOutOutput(g_handle, grain);
+        } else {
+            (void)sceKernelUsleep(5333u);
+        }
+    }
+    return NULL;
+}
+
+int orbitals_audio_ps5_open(void) {
+    if (g_handle >= 0) return 1;
+    if (!g_inited) {
+        (void)sceAudioOutInit();
+        g_inited = 1;
+    }
+    atomic_store_explicit(&g_wr, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_rd, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_stop, 0, memory_order_release);
+    g_handle = sceAudioOutOpen(0xFF, 0, 0, ORB_AUDIO_GRAIN, ORB_AUDIO_FREQ, 1u);
+    if (g_handle < 0) {
+        char buf[96];
+        snprintf(buf, sizeof buf, "[orbitals-ps5] sceAudioOutOpen failed: %d\n", (int)g_handle);
+        orbitals_ps5_klog(buf);
+        return 0;
+    }
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, ORBITALS_PS5_MIN_STACK_B);
+    if (pthread_create(&g_thread, &attr, audio_drain_thread, NULL) == 0) {
+        g_has_thread = 1;
+    }
+    pthread_attr_destroy(&attr);
+    orbitals_ps5_klog("[orbitals-ps5] libSceAudioOut 48 kHz stereo S16 (240<->256 ring) ready\n");
+    return 1;
+}
+
+void orbitals_audio_ps5_close(void) {
+    atomic_store_explicit(&g_stop, 1, memory_order_release);
+    if (g_has_thread) {
+        pthread_join(g_thread, NULL);
+        g_has_thread = 0;
+    }
+    if (g_handle >= 0) {
+        (void)sceAudioOutClose(g_handle);
+        g_handle = -1;
+    }
+}
+
+uint32_t orbitals_audio_ps5_queued_bytes(void) {
+    return ring_avail() * 4u;
+}
+
+int orbitals_audio_ps5_write_s16(const int16_t *stereo_s16, uint32_t frames) {
+    if (!stereo_s16 || frames == 0u) return 0;
+    uint64_t wr = atomic_load_explicit(&g_wr, memory_order_relaxed);
+    uint64_t rd = atomic_load_explicit(&g_rd, memory_order_acquire);
+    uint64_t used = (wr >= rd) ? (wr - rd) : 0u;
+    if (used + frames > ORB_AUDIO_RING_CAP) {
+        return -1; /* caller retries briefly */
+    }
+    uint32_t start = (uint32_t)(wr & ORB_AUDIO_RING_MASK);
+    uint32_t first = ORB_AUDIO_RING_CAP - start;
+    if (first > frames) first = frames;
+    memcpy(&g_ring[start * 2u], stereo_s16, (size_t)first * 4u);
+    if (frames > first) {
+        memcpy(&g_ring[0], &stereo_s16[first * 2u], (size_t)(frames - first) * 4u);
+    }
+    atomic_store_explicit(&g_wr, wr + frames, memory_order_release);
+    return 0;
+}
