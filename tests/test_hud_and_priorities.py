@@ -29,7 +29,8 @@ def test_entry_sets_device_wb_and_256mb_staging() -> None:
     assert 'setenv("NXRT_VK_COMPLETION_WAKE", "1", 0);' in entry_c
     assert 'setenv("NXRT_VK_PUSH_DESC", "5", 0);' in entry_c
     assert 'setenv("NXRT_VK_CB_RELEASE", "0", 0);' in entry_c
-    assert 'setenv("NXRT_VK_SPLIT_MS", "10", 0);' in entry_c
+    assert 'setenv("NXRT_VK_SPLIT_MS", "16", 0);' in entry_c
+    assert 'setenv("NXRT_VK_BATCH", "8", 0);' in entry_c
     assert 'setenv("SWR_SYNC_TARGET_FENCE", "1", 0);' in entry_c
     assert 'setenv("NXRT_VK_SLOW_MS", "250", 0);' in entry_c
     assert 'setenv("NXRT_VK_PHASES", "0", 0);' in entry_c

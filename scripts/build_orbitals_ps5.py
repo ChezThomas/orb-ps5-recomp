@@ -210,7 +210,7 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     assert aq_anchor in aq_h, "audio_queue.h target anchor missing"
     aq_h = aq_h.replace(
         aq_anchor,
-        "  double target=(!smooth || q->count*4 >= q->reserve*3) ? 1.0 : (double)q->count/(double)q->reserve;",
+        "  double target=(!smooth || q->count*20 >= q->reserve*9) ? 1.0 : (double)q->count/(double)q->reserve;",
         1,
     )
     aq_floor_anchor = "  if(target>1) target=1; if(target<.02) target=.02;"
@@ -253,7 +253,7 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     assert reserve_anchor in audio_c, "audio.c low_latency reserve anchor missing"
     audio_c = audio_c.replace(
         reserve_anchor,
-        "  output_queue.reserve= on? 2400 : 4800; output_queue.prime= on? 1200 : 2400;",
+        "  output_queue.reserve= on? 2880 : 4800; output_queue.prime= on? 1440 : 2400;",
         1,
     )
     write_if_changed(staged_dir / "audio.c", audio_c)
