@@ -43,7 +43,7 @@ int main(int argc, char **argv) {
     setenv("NXRT_VK_WB_GPU", "1", 0);           /* GPU compute writeback diff (frees Zen 2 CPU) */
     setenv("NXRT_VK_WB_BASE_DEVICE", "1", 0);   /* keep 50MB/frame writeback snapshots in device mem */
     setenv("NXRT_VK_UMA_ZERO_COPY", "1", 0);    /* Golden Rule 2.2: PS5 RADV NAVI21 zero-copy UMA host-pointer pools */
-    setenv("NXRT_VK_DEFER", "1", 0);            /* record Vulkan CBs on dedicated thread */
+    setenv("NXRT_VK_DEFER", "0", 0);            /* free 1 Zen 2 core for UE5 + avoid 64MB deferred ring copy */
     setenv("NXRT_VK_COMPLETION_WAKE", "1", 0);  /* wake completion thread immediately (avoid Sleep(1) poll) */
     setenv("NXRT_VK_PUSH_DESC", "5", 0);        /* FS+CS push descriptors on RADV NAVI21 (maxPushDescriptors=32) */
     setenv("NXRT_VK_CB_RELEASE", "0", 0);       /* reuse RADV command pool BOs instead of freeing 450x/s */

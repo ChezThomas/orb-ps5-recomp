@@ -210,7 +210,7 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     assert aq_anchor in aq_h, "audio_queue.h target anchor missing"
     aq_h = aq_h.replace(
         aq_anchor,
-        "  double target=(!smooth || q->count*20 >= q->reserve*9) ? 1.0 : (double)q->count/(double)q->reserve;",
+        "  double target=(!smooth || q->count*4 >= q->reserve) ? 1.0 : (double)q->count/(double)q->reserve;",
         1,
     )
     aq_floor_anchor = "  if(target>1) target=1; if(target<.02) target=.02;"
