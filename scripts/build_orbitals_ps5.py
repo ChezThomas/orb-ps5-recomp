@@ -216,9 +216,16 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     aq_h = aq_h.replace(
         aq_anchor,
         "  double target=smooth ? ((q->count*4 >= q->reserve) ? 1.0 : (double)q->count/(double)q->reserve)\n"
-        "                       : ((q->count > q->reserve*2) ? 1.015 : 1.0);\n"
+        "                       : ((q->count > q->reserve*2) ? 1.015 : (q->count < q->prime ? 0.992 : 1.0));\n"
         "  if(target>1.015) target=1.015; if(target<.78) target=.78;\n"
         "  if(!smooth) q->rate=target;",
+        1,
+    )
+    aq_wait_anchor = "      if(q->count && (q->count>=q->prime || q->waiting>=q->prime)){"
+    assert aq_wait_anchor in aq_h, "audio_queue.h prime wait timeout anchor missing"
+    aq_h = aq_h.replace(
+        aq_wait_anchor,
+        "      if(q->count && (q->count>=q->prime || q->waiting>=9600u)){",
         1,
     )
     aq_reprime_anchor = "      q->envelope-=1.f/240.f; if(q->envelope<0) q->envelope=0; continue;"
@@ -359,8 +366,8 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     # 8b) kernel.c: Starvation-free PS5 Orbis OS priority hierarchy:
     # Wwise / real-time audio <30 -> 635 (below aout_clock 630, strictly above tid=81 & present 655/aq 665);
     # main GameThread + high-prio <=42 (Render/RHI) -> 685 (strictly above TaskGraph workers);
-    # TaskGraph + AkJob + IO/Streaming workers (43..45) -> 700 (fair time-slicing without starving GameThread/Wwise/Bink2);
-    # low background (>45) -> 715.
+    # Foreground TaskGraph + Wwise CAkAudioMgr (43..44) -> 700 (fair time-slicing without starvation);
+    # Low background / streaming I/O (>=45) -> 735 (never starves 700 workers).
     kern_c = (rt / "kernel.c").read_text(encoding="utf-8")
     kern_c = (
         "#include <pthread.h>\n"
@@ -368,8 +375,8 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "static inline int ps5_nx_prio_(int p, int is_main){\n"
         "  if(p < 40) return 635;\n"
         "  if(is_main || p <= 42) return 685;\n"
-        "  if(p <= 45) return 700;\n"
-        "  return 715;\n"
+        "  if(p <= 44) return 700;\n"
+        "  return 735;\n"
         "}\n"
         + kern_c
     )

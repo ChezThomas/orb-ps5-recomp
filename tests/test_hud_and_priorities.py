@@ -48,13 +48,15 @@ def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool() -> None:
     assert 'plat_thread_high_priority();' in build_rt
     assert 'int g_opt_audio_slowdown=0;' in build_rt
     assert 'q->primed=0; q->waiting=0;' in build_rt
+    assert 'q->waiting>=9600u' in build_rt
+    assert '0.992' in build_rt
     assert "if(target>1.015) target=1.015; if(target<.78) target=.78;" in build_rt
-    # Starvation-free PS5 priority hierarchy (Wwise 635, GameThread+Render 685, workers 700, bg 715)
+    # Starvation-free PS5 priority hierarchy (Wwise 635, GameThread+Render 685, workers 700, bg 735)
     assert "ps5_nx_prio_(int p, int is_main)" in build_rt
     assert "if(p < 40) return 635;" in build_rt
     assert "if(is_main || p <= 42) return 685;" in build_rt
-    assert "if(p <= 45) return 700;" in build_rt
-    assert "return 715;" in build_rt
+    assert "if(p <= 44) return 700;" in build_rt
+    assert "return 735;" in build_rt
     assert "scePthreadSetprio(pthread_self(), 635)" in build_rt
     # Lock-free RomFS pread + NOPEN 256
     assert "#define NOPEN 256" in build_rt
@@ -62,8 +64,8 @@ def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool() -> None:
     # Pre-primed PS5 audio ring with click-free decay
     aud_c = (ROOT / "ps5" / "orbitals_audio_ps5.c").read_text(encoding="utf-8")
     assert "ORB_AUDIO_PRIME_FRAMES = 1024u" in aud_c
-    # Half-interval FrameGen pacing + hitch guard
-    assert "fg_half_ns" in build_nvn
+    # FrameGen hitch guard (no blocking sleep in present_fg_second)
+    assert "fg_last_p1_ns" in build_nvn
     assert "present_fg_second()" in build_nvn
     # Non-blocking FrameGen 2nd present runs after finish_item() with 4-image swapchain
     assert "finish_item(n, &it, 0);\\n        present_fg_second();" in build_nvn
