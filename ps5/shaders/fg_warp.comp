@@ -69,9 +69,10 @@ void main() {
     vec4 wp = texture(u_hist_prev, uv_p);
     vec4 wc = texture(u_hist_curr, uv_c);
 
-    /* Disocclusion confidence check: if warped samples disagree heavily, blend safely toward curr */
+    /* Disocclusion / pose-swap confidence check: if warped samples disagree, fall back to UNWARPED curr_raw */
     float warp_err = length(wc.rgb - wp.rgb);
-    float conf = clamp(1.0 - smoothstep(0.18, 0.55, warp_err), 0.0, 1.0);
-    vec3 mid_rgb = mix(wc.rgb, 0.5 * (wp.rgb + wc.rgb), conf);
+    float conf = clamp(1.0 - smoothstep(0.08, 0.28, warp_err), 0.0, 1.0);
+    if (warp_err > raw_diff * 0.95) conf *= 0.25;
+    vec3 mid_rgb = mix(curr_raw.rgb, 0.5 * (wp.rgb + wc.rgb), conf);
     imageStore(u_mid_out, ivec2(gid), vec4(mid_rgb, 1.0));
 }

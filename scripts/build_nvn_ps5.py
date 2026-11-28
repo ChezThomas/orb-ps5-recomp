@@ -773,7 +773,8 @@ def build_nvn(upstream: Path, out_dir: Path, sdk_root: Path, jobs: int) -> Path:
         sources.append(f)
 
     t0 = time.time()
-    hdr_mtime = max(compat_headers_mtime(), (out_dir / "present_frag.h").stat().st_mtime)
+    gen_hdr_mtimes = [p.stat().st_mtime for p in out_dir.glob("*.h") if p.is_file()]
+    hdr_mtime = max([compat_headers_mtime(), *gen_hdr_mtimes])
 
     def _compile_one(src: Path) -> tuple[Path, str | None]:
         rel_id = src.name if src.parent in (PS5_DIR, staged_dir) else src.relative_to(nvn_dir).as_posix().replace("/", "_")

@@ -254,10 +254,14 @@ void orbitals_hud_note_present(double frame_ms, uint32_t win_w, uint32_t win_h) 
     if (frame_ms > 0.5 && frame_ms < 2000.0) {
         uint32_t idx = atomic_fetch_add(&g_ft_head, 1) % FT_HIST_N;
         g_ft_hist[idx] = (float)frame_ms;
-        float prev_ms = atomic_load(&g_frame_ms_ema);
-        float ema_ms = (prev_ms <= 0.1f) ? (float)frame_ms : (prev_ms * 0.85f + (float)frame_ms * 0.15f);
-        atomic_store(&g_frame_ms_ema, ema_ms);
-        if (ema_ms > 0.1f) atomic_store(&g_fps_ema, 1000.0f / ema_ms);
+        /* Ignore single-frame load/screenshot hitches (>150ms) in the smoothed FPS counter
+           while keeping them visible as red spike bars on the frametime graph. */
+        if (frame_ms <= 150.0) {
+            float prev_ms = atomic_load(&g_frame_ms_ema);
+            float ema_ms = (prev_ms <= 0.1f) ? (float)frame_ms : (prev_ms * 0.85f + (float)frame_ms * 0.15f);
+            atomic_store(&g_frame_ms_ema, ema_ms);
+            if (ema_ms > 0.1f) atomic_store(&g_fps_ema, 1000.0f / ema_ms);
+        }
     }
     if (win_w) atomic_store(&g_win_w, win_w);
     if (win_h) atomic_store(&g_win_h, win_h);
