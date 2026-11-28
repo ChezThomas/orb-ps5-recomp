@@ -42,3 +42,4 @@ shader-cache/
 
 # Superpowers local scratch handoffs
 .superpowers/
+.deploy_state.json

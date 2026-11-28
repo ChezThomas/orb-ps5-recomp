@@ -167,7 +167,7 @@ def compat_headers_mtime() -> float:
 def stage_patched_nvn_file(src: Path, staged_dir: Path) -> Path:
     """Apply minimal PS5 FreeBSD/DMEM/16K-page overrides into build/nvn_ps5/staged/ without touching upstream."""
     name = src.name
-    if name not in ("hle_nvn.c", "vk_mem.c", "nxs_rt.c", "vk_shader.c", "vk_pipe.c", "vk_present.c", "vk_replay.c"):
+    if name not in ("hle_nvn.c", "vk_dev.c", "vk_mem.c", "nxs_rt.c", "vk_shader.c", "vk_pipe.c", "vk_present.c", "vk_replay.c"):
         return src
 
     text = src.read_text(encoding="utf-8")
@@ -176,6 +176,43 @@ def stage_patched_nvn_file(src: Path, staged_dir: Path) -> Path:
         text = text.replace(
             "#ifdef __linux__\n/* Linux: a plain SHA-256",
             "#if 1\n/* PS5/Linux: a plain SHA-256",
+            1,
+        )
+    elif name == "vk_dev.c":
+        # Golden Rule 2.2: Enable VK_EXT_external_memory_host on PS5 RADV NAVI21 for zero-copy UMA NVN pools
+        text = text.replace(
+            '#include "vk_internal.h"',
+            '#include "vk_internal.h"\n'
+            'int g_ps5_ext_mem_host = 0;\n'
+            'PFN_vkGetMemoryHostPointerPropertiesEXT g_ps5_vkGetMemHostProps = NULL;\n'
+            'VkDeviceSize g_ps5_host_mem_align = 65536;\n',
+            1,
+        )
+        assert "    free(de);\n" in text, "vk_dev.c free(de) anchor missing"
+        text = text.replace(
+            "    free(de);\n",
+            "    if (has_ext(de, nde, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) && !NOEXT(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) && nd < 64) {\n"
+            "        dexts[nd++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;\n"
+            "        g_ps5_ext_mem_host = 1;\n"
+            "    }\n"
+            "    free(de);\n",
+            1,
+        )
+        load_anchor = '    if (vkf_load_device(g_vk.dev)) { VKRED("the Vulkan device lacks core entry points"); return -1; }'
+        assert load_anchor in text, "vk_dev.c vkf_load_device anchor missing"
+        text = text.replace(
+            load_anchor,
+            load_anchor + "\n"
+            "    if (g_ps5_ext_mem_host) {\n"
+            "        VkPhysicalDeviceExternalMemoryHostPropertiesEXT emhp_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT, NULL, 0};\n"
+            "        VkPhysicalDeviceProperties2 pp_emh_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &emhp_};\n"
+            "        vkGetPhysicalDeviceProperties2(g_vk.pd, &pp_emh_);\n"
+            "        g_ps5_host_mem_align = emhp_.minImportedHostPointerAlignment ? emhp_.minImportedHostPointerAlignment : 65536;\n"
+            "        g_ps5_vkGetMemHostProps = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(g_vk.dev, \"vkGetMemoryHostPointerPropertiesEXT\");\n"
+            "        VKLOG(\"PS5 UMA external_memory_host: enabled=%d fn=%d minAlign=%llu\", g_ps5_ext_mem_host, g_ps5_vkGetMemHostProps != NULL, (unsigned long long)g_ps5_host_mem_align);\n"
+            "    } else {\n"
+            "        VKLOG(\"PS5 UMA external_memory_host: NOT advertised by device\");\n"
+            "    }",
             1,
         )
     elif name == "vk_mem.c":
@@ -252,6 +289,158 @@ def stage_patched_nvn_file(src: Path, staged_dir: Path) -> Path:
                 "      }\n"
                 "      ReleaseSRWLockShared(&g_lk);\n"
                 "    }",
+                1,
+            )
+            # 5b) Golden Rule 2.2: PS5 Zero-Copy UMA (VK_EXT_external_memory_host) for committed NVN pools <= 32 MiB
+            text = text.replace(
+                '#include "vk_mem.h"',
+                '#include "vk_mem.h"\n'
+                '#include "orbitals_plat_ps5.h"\n'
+                'extern int g_ps5_ext_mem_host;\n'
+                'extern PFN_vkGetMemoryHostPointerPropertiesEXT g_ps5_vkGetMemHostProps;\n'
+                'extern VkDeviceSize g_ps5_host_mem_align;\n'
+                'static _Atomic uint64_t s_uma_pools, s_uma_bytes;\n',
+                1,
+            )
+            uma_field_anchor = "    uint32_t nvn_flags;           // the game's NVNmemoryPoolFlags (vkm_pool_flags): CPU_NO_ACCESS = the CPU never reads or writes it\n} pool_t_;"
+            assert uma_field_anchor in text, "vk_mem.c pool_t_ nvn_flags anchor missing"
+            text = text.replace(
+                uma_field_anchor,
+                "    uint32_t nvn_flags;           // the game's NVNmemoryPoolFlags (vkm_pool_flags): CPU_NO_ACCESS = the CPU never reads or writes it\n"
+                "    int uma; VkDeviceMemory uma_mem;\n"
+                "} pool_t_;",
+                1,
+            )
+            uma_free_anchor = (
+                "    if (p->sparse) { for (uint64_t g = 0; g < p->ngran; g++) vk_free_mem(&p->gran[g]); free(p->gran); }\n"
+                "    else for (int k = 0; k < p->nwin; k++) vk_free_mem(&p->mem[k]);"
+            )
+            assert uma_free_anchor in text, "vk_mem.c pool_free anchor missing"
+            text = text.replace(
+                uma_free_anchor,
+                "    if (p->uma) { if (p->uma_mem) { vkFreeMemory(g_vk.dev, p->uma_mem, NULL); atomic_fetch_sub(&s_uma_pools, 1); atomic_fetch_sub(&s_uma_bytes, p->size); } }\n"
+                "    else if (p->sparse) { for (uint64_t g = 0; g < p->ngran; g++) vk_free_mem(&p->gran[g]); free(p->gran); }\n"
+                "    else for (int k = 0; k < p->nwin; k++) vk_free_mem(&p->mem[k]);",
+                1,
+            )
+            uma_helper = (
+                "static int ps5_uma_on(void) {\n"
+                "    static int v = -1;\n"
+                "    if (v < 0) {\n"
+                "        const char *e = getenv(\"NXRT_VK_UMA_ZERO_COPY\");\n"
+                "        v = (g_ps5_ext_mem_host && g_ps5_vkGetMemHostProps && (!e || *e != '0')) ? 1 : 0;\n"
+                "    }\n"
+                "    return v;\n"
+                "}\n"
+                "static int ps5_try_import_uma_pool(pool_t_ *p) {\n"
+                "    static _Atomic int ok_log, fail_log;\n"
+                "    if (!ps5_uma_on() || !p || !p->up || !p->hot || !p->committed) return 0;\n"
+                "    if (p->size == 0 || p->size > (32u << 20) || (g_max_buffer && p->size > g_max_buffer)) return 0;\n"
+                "    uint64_t align = (g_ps5_host_mem_align > PAGE) ? (uint64_t)g_ps5_host_mem_align : (uint64_t)PAGE;\n"
+                "    if ((p->base % align) != 0 || (p->size % align) != 0) return 0;\n"
+                "    if (!orbitals_vm_is_committed_range((uint64_t)p->base, p->size)) return 0;\n"
+                "    if (!orbitals_vm_back_range((uint64_t)p->base, p->size, 0)) return 0;\n"
+                "    VkExternalMemoryBufferCreateInfo embci = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, NULL, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};\n"
+                "    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &embci, 0, p->size, g_usage, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};\n"
+                "    VkBuffer b = VK_NULL_HANDLE;\n"
+                "    VkResult r = vkCreateBuffer(g_vk.dev, &bci, NULL, &b);\n"
+                "    if (r != VK_SUCCESS) {\n"
+                "        if (atomic_fetch_add(&fail_log, 1) < 8) VKLOG(\"PS5 UMA import: vkCreateBuffer failed (%d) for %p+%#llx\", r, p->key, (unsigned long long)p->size);\n"
+                "        return 0;\n"
+                "    }\n"
+                "    VkMemoryRequirements mr; vkGetBufferMemoryRequirements(g_vk.dev, b, &mr);\n"
+                "    VkMemoryHostPointerPropertiesEXT hpp = {VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT, NULL, 0};\n"
+                "    r = g_ps5_vkGetMemHostProps(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, (void *)p->base, &hpp);\n"
+                "    uint32_t bits = (r == VK_SUCCESS) ? (mr.memoryTypeBits & hpp.memoryTypeBits) : 0u;\n"
+                "    if (r != VK_SUCCESS || !bits || mr.size > p->size) {\n"
+                "        if (atomic_fetch_add(&fail_log, 1) < 8) VKLOG(\"PS5 UMA import: hostProps r=%d mrBits=%#x hostBits=%#x mrSize=%#llx pSize=%#llx for %p\", r, mr.memoryTypeBits, hpp.memoryTypeBits, (unsigned long long)mr.size, (unsigned long long)p->size, p->key);\n"
+                "        vkDestroyBuffer(g_vk.dev, b, NULL);\n"
+                "        return 0;\n"
+                "    }\n"
+                "    int mt = vk_mem_type(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);\n"
+                "    if (mt < 0) mt = vk_mem_type(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);\n"
+                "    if (mt < 0) mt = vk_mem_type(bits, 0, 0);\n"
+                "    if (mt < 0) { vkDestroyBuffer(g_vk.dev, b, NULL); return 0; }\n"
+                "    VkMemoryAllocateFlagsInfo afi = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};\n"
+                "    VkImportMemoryHostPointerInfoEXT impi = {VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, g_vk.f12.bufferDeviceAddress ? &afi : NULL, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, (void *)p->base};\n"
+                "    VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &impi, p->size, (uint32_t)mt};\n"
+                "    VkDeviceMemory mem = VK_NULL_HANDLE;\n"
+                "    r = vkAllocateMemory(g_vk.dev, &mai, NULL, &mem);\n"
+                "    if (r != VK_SUCCESS) {\n"
+                "        if (atomic_fetch_add(&fail_log, 1) < 8) VKLOG(\"PS5 UMA import: vkAllocateMemory failed (%d) mt=%d flags=%#x for %p+%#llx\", r, mt, g_vk.memp.memoryTypes[mt].propertyFlags, p->key, (unsigned long long)p->size);\n"
+                "        vkDestroyBuffer(g_vk.dev, b, NULL);\n"
+                "        return 0;\n"
+                "    }\n"
+                "    r = vkBindBufferMemory(g_vk.dev, b, mem, 0);\n"
+                "    if (r != VK_SUCCESS) {\n"
+                "        if (atomic_fetch_add(&fail_log, 1) < 8) VKLOG(\"PS5 UMA import: vkBindBufferMemory failed (%d) for %p+%#llx\", r, p->key, (unsigned long long)p->size);\n"
+                "        vkFreeMemory(g_vk.dev, mem, NULL); vkDestroyBuffer(g_vk.dev, b, NULL);\n"
+                "        return 0;\n"
+                "    }\n"
+                "    vk_name((uint64_t)b, VK_OBJECT_TYPE_BUFFER, \"nvn uma pool\");\n"
+                "    p->buf[0] = b; p->win_lo[0] = 0; p->win_n[0] = p->size; p->nwin = 1;\n"
+                "    p->sparse = 0; p->uma = 1; p->uma_mem = mem; p->bound = p->size;\n"
+                "    atomic_fetch_add(&s_uma_pools, 1); atomic_fetch_add(&s_uma_bytes, p->size);\n"
+                "    if (atomic_fetch_add(&ok_log, 1) < 8) VKLOG(\"PS5 UMA zero-copy pool imported: %p+%#llx mt=%d flags=%#x\", p->key, (unsigned long long)p->size, mt, g_vk.memp.memoryTypes[mt].propertyFlags);\n"
+                "    return 1;\n"
+                "}\n"
+            )
+            add_anchor = "void vkm_pool_add(const void *mem, uint64_t size) {"
+            assert add_anchor in text, "vk_mem.c vkm_pool_add anchor missing"
+            text = text.replace(add_anchor, uma_helper + "\n" + add_anchor, 1)
+            sparse_anchor = "    p->sparse = g_vk.has.sparse_buffer && p->size >= (8u << 20);"
+            assert sparse_anchor in text, "vk_mem.c p->sparse anchor missing"
+            text = text.replace(
+                sparse_anchor,
+                "    if (ps5_try_import_uma_pool(p)) goto ps5_uma_register_;\n" + sparse_anchor,
+                1,
+            )
+            reg_anchor = "    AcquireSRWLockExclusive(&g_lk);\n    if (g_npool < MAXPOOL)"
+            assert reg_anchor in text, "vk_mem.c g_npool register anchor missing"
+            text = text.replace(reg_anchor, "ps5_uma_register_:\n" + reg_anchor, 1)
+            bind_anchor = "static int pool_bind(pool_t_ *p, uint64_t o, uint64_t n) {"
+            assert bind_anchor in text, "vk_mem.c pool_bind anchor missing"
+            text = text.replace(bind_anchor, bind_anchor + "\n    if (p->uma) return 0;", 1)
+            needs_anchor = "static inline int page_needs(pool_t_ *p, uint64_t pg) {"
+            assert needs_anchor in text, "vk_mem.c page_needs anchor missing"
+            text = text.replace(needs_anchor, needs_anchor + "\n    if (p->uma) return 0;", 1)
+            sync_anchor = "static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer cb, uint64_t budget, uint64_t *stop_at) {"
+            assert sync_anchor in text, "vk_mem.c pool_sync anchor missing"
+            text = text.replace(sync_anchor, sync_anchor + "\n    if (p->uma) { if (stop_at) *stop_at = p1; return 0; }", 1)
+            wbskip_anchor = (
+                "static int wb_skip(uint64_t addr, uint64_t len, int count) {   // 1: a GPU write into a CPU_NO_ACCESS pool, which the CPU never reads: no copy back\n"
+                "    AcquireSRWLockShared(&g_lk); pool_t_ *p = pool_find((uintptr_t)addr, len ? len : 1); int noacc = p && (p->nvn_flags & 1); ReleaseSRWLockShared(&g_lk);\n"
+                "    if (!noacc) return 0;"
+            )
+            assert wbskip_anchor in text, "vk_mem.c wb_skip anchor missing"
+            text = text.replace(
+                wbskip_anchor,
+                "static int wb_skip(uint64_t addr, uint64_t len, int count) {\n"
+                "    AcquireSRWLockShared(&g_lk); pool_t_ *p = pool_find((uintptr_t)addr, len ? len : 1); int uma = p && p->uma; int noacc = p && (p->nvn_flags & 1); ReleaseSRWLockShared(&g_lk);\n"
+                "    if (uma) return 2;\n"
+                "    if (!noacc) return 0;",
+                1,
+            )
+            gw_anchor = "    if (wb_skip(addr, len, 1)) return;"
+            assert gw_anchor in text, "vk_mem.c gpu_wrote wb_skip anchor missing"
+            text = text.replace(
+                gw_anchor,
+                "    { int wsk_ = wb_skip(addr, len, 1); if (wsk_) { if (wsk_ == 2 && !batched) { VkCommandBuffer cb_ = vks_cb(); if (cb_) wb_to_host(cb_); } return; } }",
+                1,
+            )
+            cpualso_anchor = "void vkm_cpu_also(uint64_t addr, uint64_t len, const void *data, int fill, uint32_t value) {"
+            assert cpualso_anchor in text, "vk_mem.c vkm_cpu_also anchor missing"
+            text = text.replace(
+                cpualso_anchor,
+                cpualso_anchor + "\n"
+                "    { AcquireSRWLockShared(&g_lk); pool_t_ *up_ = pool_find((uintptr_t)addr, len ? len : 1); int is_uma_ = up_ && up_->uma; ReleaseSRWLockShared(&g_lk); if (is_uma_) return; }",
+                1,
+            )
+            tick_anchor = '    if (wb_gpu()) { static uint64_t p0, p1, p2, p3;'
+            assert tick_anchor in text, "vk_mem.c vkm_frame_tick anchor missing"
+            text = text.replace(
+                tick_anchor,
+                '    if (ps5_uma_on()) VKLOG("PS5 UMA zero-copy active: %llu pools (%.1f MB)", (unsigned long long)atomic_load(&s_uma_pools), atomic_load(&s_uma_bytes) / 1048576.0);\n' + tick_anchor,
                 1,
             )
             # 6) Use real pthread_rwlock_t for vk_mem.c:g_lk (never paired with a CV) so readers never block each other

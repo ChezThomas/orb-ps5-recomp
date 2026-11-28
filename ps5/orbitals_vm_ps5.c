@@ -695,6 +695,32 @@ int orbitals_vm_protect(void *addr_p, uint64_t size, int prot_flags) {
     return 0;
 }
 
+int orbitals_vm_is_committed_range(uint64_t addr, uint64_t size) {
+    if (size == 0 || addr >= ORBITALS_PS5_GUEST_VA_LIMIT || addr + size < addr) return 0;
+    vm_lock();
+    OrbReservedRange *r = find_range_locked(addr);
+    if (!r || addr + size > r->base + r->size) {
+        vm_unlock();
+        return 0;
+    }
+    uint64_t p0 = align_down_u64(addr, ORB_PG_16K);
+    uint64_t p1 = align_up_u64(addr + size, ORB_PG_16K);
+    for (uint64_t p = p0; p < p1; p += ORB_PG_16K) {
+        OrbPageBlock *blk = pt_get_block_locked(p, 0);
+        if (!blk) {
+            vm_unlock();
+            return 0;
+        }
+        uint32_t hp = (uint32_t)((p >> 14) & (ORB_PAGES_PER_BLOCK - 1u));
+        if (blk->state[hp] < ORB_ST_RO) {
+            vm_unlock();
+            return 0;
+        }
+    }
+    vm_unlock();
+    return 1;
+}
+
 int orbitals_vm_back_range(uint64_t addr, uint64_t size, int require_rw) {
     if (size == 0 || addr >= ORBITALS_PS5_GUEST_VA_LIMIT) return 1;
     if (addr + size < addr) return 0;

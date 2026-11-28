@@ -79,6 +79,7 @@ void *orbitals_vm_reserve_any(uint64_t size);
 int orbitals_vm_commit(void *addr, uint64_t size);
 int orbitals_vm_decommit(void *addr, uint64_t size);
 int orbitals_vm_protect(void *addr, uint64_t size, int prot_flags); /* 0=NONE, 1=RO, 2=RW */
+int orbitals_vm_is_committed_range(uint64_t addr, uint64_t size);
 int orbitals_vm_back_range(uint64_t addr, uint64_t size, int require_rw);
 /* Query state at addr: returns 0=FREE, 1=RESERVED(NOACCESS), 2=COMMITTED(RO), 3=COMMITTED(RW) */
 int orbitals_vm_query_state(uint64_t addr, uint64_t *region_base, uint64_t *region_size);
