@@ -25,6 +25,7 @@ enum {
     ORB_AUDIO_RING_CAP = 8192u,
     ORB_AUDIO_RING_MASK = ORB_AUDIO_RING_CAP - 1u,
     ORB_AUDIO_GRAIN = 256u,
+    ORB_AUDIO_PRIME_FRAMES = 1024u,
     ORB_AUDIO_FREQ = 48000u
 };
 
@@ -32,6 +33,9 @@ static int16_t g_ring[ORB_AUDIO_RING_CAP * 2u];
 static _Atomic uint64_t g_wr = 0;
 static _Atomic uint64_t g_rd = 0;
 static _Atomic int g_stop = 0;
+static _Atomic int g_primed = 0;
+static int16_t g_last_l = 0;
+static int16_t g_last_r = 0;
 static int32_t g_handle = -1;
 static pthread_t g_thread;
 static int g_has_thread = 0;
@@ -45,10 +49,30 @@ static uint32_t ring_avail(void) {
     return d > ORB_AUDIO_RING_CAP ? ORB_AUDIO_RING_CAP : (uint32_t)d;
 }
 
+static void ring_decay(int16_t *out, uint32_t start, uint32_t frames) {
+    int16_t l = g_last_l;
+    int16_t r = g_last_r;
+    for (uint32_t i = start; i < frames; i++) {
+        l = (int16_t)(((int32_t)l * 246) >> 8);
+        r = (int16_t)(((int32_t)r * 246) >> 8);
+        out[i * 2u] = l;
+        out[i * 2u + 1u] = r;
+    }
+    g_last_l = l;
+    g_last_r = r;
+}
+
 static void ring_drain(int16_t *out, uint32_t frames) {
     uint64_t rd = atomic_load_explicit(&g_rd, memory_order_relaxed);
     uint64_t wr = atomic_load_explicit(&g_wr, memory_order_acquire);
     uint64_t avail = (wr >= rd) ? (wr - rd) : 0u;
+    if (!atomic_load_explicit(&g_primed, memory_order_relaxed)) {
+        if (avail < ORB_AUDIO_PRIME_FRAMES) {
+            ring_decay(out, 0u, frames);
+            return;
+        }
+        atomic_store_explicit(&g_primed, 1, memory_order_relaxed);
+    }
     uint32_t take = avail > frames ? frames : (uint32_t)avail;
     if (take > 0) {
         uint32_t start = (uint32_t)(rd & ORB_AUDIO_RING_MASK);
@@ -59,9 +83,14 @@ static void ring_drain(int16_t *out, uint32_t frames) {
             memcpy(&out[first * 2u], &g_ring[0], (size_t)(take - first) * 4u);
         }
         atomic_store_explicit(&g_rd, rd + take, memory_order_release);
+        g_last_l = out[(take - 1u) * 2u];
+        g_last_r = out[(take - 1u) * 2u + 1u];
     }
     if (take < frames) {
-        memset(&out[take * 2u], 0, (size_t)(frames - take) * 4u);
+        ring_decay(out, take, frames);
+        if (take == 0u) {
+            atomic_store_explicit(&g_primed, 0, memory_order_relaxed);
+        }
     }
 }
 
@@ -89,6 +118,9 @@ int orbitals_audio_ps5_open(void) {
     atomic_store_explicit(&g_wr, 0, memory_order_relaxed);
     atomic_store_explicit(&g_rd, 0, memory_order_relaxed);
     atomic_store_explicit(&g_stop, 0, memory_order_release);
+    atomic_store_explicit(&g_primed, 0, memory_order_relaxed);
+    g_last_l = 0;
+    g_last_r = 0;
     g_handle = sceAudioOutOpen(0xFF, 0, 0, ORB_AUDIO_GRAIN, ORB_AUDIO_FREQ, 1u);
     if (g_handle < 0) {
         char buf[96];

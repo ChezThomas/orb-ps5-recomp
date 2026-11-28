@@ -204,26 +204,36 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     write_if_changed(staged_dir / "plat.c", plat_c)
 
     # 3) audio.c + audio_queue.h: PS5 libSceAudioOut 240<->256 ring, high-priority output worker,
-    #    75% reserve deadband + 0.78x rate floor so 2P CPU dips never pitch-warp into slow-motion noise.
+    #    default audio_slowdown=0 (1.0000x Bink2 lip-sync), gentle >2*reserve catchup, and re-prime
+    #    after empty fade-out so queue=0 never buzzes at 100 Hz.
     aq_h = (rt / "audio_queue.h").read_text(encoding="utf-8")
-    aq_anchor = "  double target=smooth?(double)q->count/(double)q->reserve:1.0;"
-    assert aq_anchor in aq_h, "audio_queue.h target anchor missing"
+    aq_anchor = (
+        "  double target=smooth?(double)q->count/(double)q->reserve:1.0;\n"
+        "  if(target>1) target=1; if(target<.02) target=.02;\n"
+        "  if(!smooth) q->rate=1;"
+    )
+    assert aq_anchor in aq_h, "audio_queue.h target/floor anchor missing"
     aq_h = aq_h.replace(
         aq_anchor,
-        "  double target=(!smooth || q->count*4 >= q->reserve) ? 1.0 : (double)q->count/(double)q->reserve;",
+        "  double target=smooth ? ((q->count*4 >= q->reserve) ? 1.0 : (double)q->count/(double)q->reserve)\n"
+        "                       : ((q->count > q->reserve*2) ? 1.015 : 1.0);\n"
+        "  if(target>1.015) target=1.015; if(target<.78) target=.78;\n"
+        "  if(!smooth) q->rate=target;",
         1,
     )
-    aq_floor_anchor = "  if(target>1) target=1; if(target<.02) target=.02;"
-    assert aq_floor_anchor in aq_h, "audio_queue.h floor anchor missing"
+    aq_reprime_anchor = "      q->envelope-=1.f/240.f; if(q->envelope<0) q->envelope=0; continue;"
+    assert aq_reprime_anchor in aq_h, "audio_queue.h re-prime anchor missing"
     aq_h = aq_h.replace(
-        aq_floor_anchor,
-        "  if(target>1) target=1; if(target<.78) target=.78;",
+        aq_reprime_anchor,
+        "      q->envelope-=1.f/240.f; if(q->envelope<=0.f){ q->envelope=0.f; q->primed=0; q->waiting=0; } continue;",
         1,
     )
     write_if_changed(staged_dir / "audio_queue.h", aq_h)
 
     audio_c = (rt / "audio.c").read_text(encoding="utf-8")
     audio_c = '#include "orbitals_plat_ps5.h"\n' + audio_c
+    assert "int g_opt_audio_slowdown=1;" in audio_c, "audio.c g_opt_audio_slowdown anchor missing"
+    audio_c = audio_c.replace("int g_opt_audio_slowdown=1;", "int g_opt_audio_slowdown=0;", 1)
     audio_c = re.sub(
         r"/\* SDL2 is optional and loaded at run time.*?\n#endif",
         "static void device_close(void){ orbitals_audio_ps5_close(); }\n"
@@ -249,17 +259,12 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "  plat_thread_high_priority();",
         1,
     )
-    reserve_anchor = "  output_queue.reserve= on? 1440 : 4800; output_queue.prime= on? 960 : 2400;"
-    assert reserve_anchor in audio_c, "audio.c low_latency reserve anchor missing"
-    audio_c = audio_c.replace(
-        reserve_anchor,
-        "  output_queue.reserve= on? 2880 : 4800; output_queue.prime= on? 1440 : 2400;",
-        1,
-    )
     write_if_changed(staged_dir / "audio.c", audio_c)
 
     # 4) main.c: share swr_interp_entry with statically linked module.c & wire swr_dynamic_calls statically
     main_c = (rt / "main.c").read_text(encoding="utf-8")
+    assert '{"audio_slowdown","1",' in main_c, "main.c audio_slowdown INI default anchor missing"
+    main_c = main_c.replace('{"audio_slowdown","1",', '{"audio_slowdown","0",', 1)
     main_c = main_c.replace("GuestFn swr_interp_entry;", "extern GuestFn swr_interp_entry;", 1)
     main_c = main_c.replace(
         "int code_dynamic_call(u64 pc){\n"
@@ -297,8 +302,39 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     )
     write_if_changed(staged_dir / "nvn_hook.c", hook_c)
 
-    # 7) svc_fs.c: isolate per-user PS5 saves under /data/orbitals-ps5/saves/user_<uid_hex>/<kind>
+    # 7) svc_fs.c: isolate per-user PS5 saves + lock-free concurrent pread() + NOPEN 256
     fs_c = (rt / "svc_fs.c").read_text(encoding="utf-8")
+    fs_c = '#include "orbitals_plat_ps5.h"\n#include <unistd.h>\n' + fs_c
+    assert "#define NOPEN 48" in fs_c, "svc_fs.c NOPEN anchor missing"
+    fs_c = fs_c.replace("#define NOPEN 48", "#define NOPEN 256", 1)
+    rraw_anchor = "  if(rraw){ pm_lock(&g_romlock); int r=plat_pread(rraw,d,size,off); pm_unlock(&g_romlock); return r<0? -1 : 0; }"
+    assert rraw_anchor in fs_c, "svc_fs.c rraw pread anchor missing"
+    fs_c = fs_c.replace(
+        rraw_anchor,
+        "  if(rraw){ (void)orbitals_vm_back_range((uint64_t)(uintptr_t)d, size, 1); ssize_t r=pread(fileno(rraw),d,size,(off_t)off); return r<0? -1 : 0; }",
+        1,
+    )
+    romread_anchor = (
+        "    FILE* fp=rf_open(f->path);\n"
+        "    /* SWR_TRACE_BK2=1: reads of Bink movies, the first 300 one by one (time, offset in the file, size, host time), then\n"
+        "       one summary a second, to see what a movie start waits for */\n"
+        "    static int tr_bk2=-1; if(tr_bk2<0){ const char* e=getenv(\"SWR_TRACE_BK2\"); tr_bk2= e && *e>='1' && *e<='2' ? *e-'0' : 0; }\n"
+        "    u64 t_rd= tr_bk2? plat_ns() : 0;\n"
+        "    if(!fp || plat_pread(fp,d,n,off-f->off)<(int)n){ memset(d,0,n); }"
+    )
+    assert romread_anchor in fs_c, "svc_fs.c romfs_read pread anchor missing"
+    fs_c = fs_c.replace(
+        romread_anchor,
+        "    FILE* fp=rf_open(f->path);\n"
+        "    int fd=fp? fileno(fp) : -1;\n"
+        "    static int tr_bk2=-1; if(tr_bk2<0){ const char* e=getenv(\"SWR_TRACE_BK2\"); tr_bk2= e && *e>='1' && *e<='2' ? *e-'0' : 0; }\n"
+        "    pm_unlock(&g_romlock);\n"
+        "    u64 t_rd= tr_bk2? plat_ns() : 0;\n"
+        "    (void)orbitals_vm_back_range((uint64_t)(uintptr_t)d, n, 1);\n"
+        "    if(fd<0 || pread(fd,d,n,(off_t)(off-f->off))<(ssize_t)n){ memset(d,0,n); }\n"
+        "    pm_lock(&g_romlock);",
+        1,
+    )
     fs_c = fs_c.replace(
         'snprintf(p,sizeof p,"%ssave/%s",g_datadir,kind);',
         '{ const char* ps5_sv=getenv("ORBITALS_PS5_SAVE_DIR"); if(ps5_sv && *ps5_sv) snprintf(p,sizeof p,"%s/%s",ps5_sv,kind); else snprintf(p,sizeof p,"%ssave/%s",g_datadir,kind); }',
@@ -320,36 +356,37 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
             "int shader_proc_compile(const char* a, const char* b, u8** c, u32* d, u32* e){ (void)a;(void)b;(void)c;(void)d;(void)e; return -1; }\n"
             "int shader_proc_compile_cs(const char* a, u8** b, u32* c, u32* d){ (void)a;(void)b;(void)c;(void)d; return -1; }\n",
         )
-    # 8b) kernel.c: 5-tier Switch->PS5 priority hierarchy so UE5 TaskGraph workers
-    # never preempt audio (620/630/640), present (655), or NVN translation (665),
-    # while keeping prio-44 TaskGraph/AkJob workers close to prio-43 (700 vs 690).
+    # 8b) kernel.c: Starvation-free PS5 Orbis OS priority hierarchy:
+    # Wwise / real-time audio <30 -> 635 (below aout_clock 630, strictly above tid=81 & present 655/aq 665);
+    # main GameThread + high-prio <=42 (Render/RHI) -> 685 (strictly above TaskGraph workers);
+    # TaskGraph + AkJob + IO/Streaming workers (43..45) -> 700 (fair time-slicing without starving GameThread/Wwise/Bink2);
+    # low background (>45) -> 715.
     kern_c = (rt / "kernel.c").read_text(encoding="utf-8")
     kern_c = (
         "#include <pthread.h>\n"
         "extern int32_t scePthreadSetprio(pthread_t thread, int prio);\n"
-        "static inline int ps5_nx_prio_(int p){\n"
-        "  if(p < 40) return 640;\n"
-        "  if(p <= 42) return 680;\n"
-        "  if(p <= 43) return 690;\n"
-        "  if(p <= 44) return 700;\n"
-        "  return 735;\n"
+        "static inline int ps5_nx_prio_(int p, int is_main){\n"
+        "  if(p < 40) return 635;\n"
+        "  if(is_main || p <= 42) return 685;\n"
+        "  if(p <= 45) return 700;\n"
+        "  return 715;\n"
         "}\n"
         + kern_c
     )
     kern_c = kern_c.replace(
         "  swr_fpcr_apply(c);",
-        "  (void)scePthreadSetprio(pthread_self(), ps5_nx_prio_(t->prio));\n  swr_fpcr_apply(c);",
+        "  (void)scePthreadSetprio(pthread_self(), ps5_nx_prio_(t->prio, t->is_main));\n  swr_fpcr_apply(c);",
         1,
     )
     svc0d_anchor = "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; x[0]=0; return; }"
     assert svc0d_anchor in kern_c, "kernel.c SVC 0x0D anchor missing"
     kern_c = kern_c.replace(
         svc0d_anchor,
-        "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; void* hp=__atomic_load_n(&n->host,__ATOMIC_ACQUIRE); if(hp) (void)scePthreadSetprio(*(pthread_t*)hp, ps5_nx_prio_(n->prio)); x[0]=0; return; }",
+        "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; void* hp=__atomic_load_n(&n->host,__ATOMIC_ACQUIRE); if(hp) (void)scePthreadSetprio(*(pthread_t*)hp, ps5_nx_prio_(n->prio, n->is_main)); x[0]=0; return; }",
         1,
     )
-    # Promote ONLY the single Wwise guest audio thread waiting on "sysmix stream data" to PS5 prio 645
-    # (below aout_clock 630, above present_main 655 / aq_main 665 / UE5 680-700) so 3D load spikes never cause audio underruns.
+    # Keep ONLY the single Wwise guest audio thread waiting on "sysmix stream data" at PS5 prio 635
+    # (below aout_clock 630, strictly above tid=81 635/present_main 655/aq_main 665/UE5 685-715) so 2P load spikes never cause audio underruns.
     wait_anchor = '    t->woken=0; t->wait_kind=1; t->wait_name= n? objs[0]->name : "sleep"; t->wait_timeout=timeout;'
     assert wait_anchor in kern_c, "kernel.c svc_wait_sync wait_name anchor missing"
     kern_c = kern_c.replace(
@@ -359,8 +396,8 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "      static __thread int ps5_wwise_smx_boosted_ = 0;\n"
         "      if(!ps5_wwise_smx_boosted_) {\n"
         "        ps5_wwise_smx_boosted_ = 1;\n"
-        "        (void)scePthreadSetprio(pthread_self(), 645);\n"
-        '        LOG("[ps5-prio] promoted Wwise sysmix stream thread tid=%llu -> prio 645\\n", (unsigned long long)t->id);\n'
+        "        (void)scePthreadSetprio(pthread_self(), 635);\n"
+        '        LOG("[ps5-prio] promoted Wwise sysmix stream thread tid=%llu -> prio 635\\n", (unsigned long long)t->id);\n'
         "      }\n"
         "    }",
         1,

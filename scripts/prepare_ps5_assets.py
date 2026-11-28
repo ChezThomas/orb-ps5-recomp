@@ -71,6 +71,7 @@ def write_orbitals_ini(out_path: Path, *, resolution: str = "720", ue_fps: int =
         f"scene_resolution={resolution}\n"
         "ps5_framegen=1\n"
         "lsfg=0\n"
+        "audio_slowdown=0\n"
         "resolution=1\n"
         "game_dynamic_resolution=1\n"
         "log=0\n"
