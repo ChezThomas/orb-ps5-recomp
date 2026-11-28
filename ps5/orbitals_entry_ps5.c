@@ -51,6 +51,7 @@ int main(int argc, char **argv) {
     setenv("NXRT_VK_SLOW_MS", "250", 0);        /* avoid synchronous UFS fflush spam on every 50 ms frame */
     setenv("NXRT_VK_RT_UNBIND_KEEP", "1", 0);   /* avoid redundant RADV render pass ends */
     setenv("NXRT_VK_PHASES", "0", 0);           /* opt-in profiling (disabled by default to save CPU) */
+    setenv("NXRT_VK_SHOT_WINDOW", "1", 0);      /* also emit snap.window.png (real swapchain w/ HUD + FrameGen) on snap.flag */
     setenv("NXRT_SHADER_CACHE", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/cache", 0);
     setenv("NXRT_VK_CACHE_DIR", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/vk", 0);
     setenv("ORBITALS_PS5_RES", "1920x1080", 0);
