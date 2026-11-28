@@ -59,7 +59,7 @@ def write_icon0(sce_sys: Path, cover: Path | None, logo: Path | None) -> Path:
     return dst
 
 
-def write_orbitals_ini(out_path: Path, *, resolution: str = "1080", ue_fps: int = 60) -> Path:
+def write_orbitals_ini(out_path: Path, *, resolution: str = "720", ue_fps: int = 30) -> Path:
     text = (
         "; Orbitals PS5-Port (PPSA99201) — PlayStation 5 default configuration\n"
         "docked=1\n"
@@ -68,9 +68,12 @@ def write_orbitals_ini(out_path: Path, *, resolution: str = "1080", ue_fps: int 
         "button_accept_bottom=1\n"
         f"ue_fps={ue_fps}\n"
         "fps_limit=1\n"
+        f"scene_resolution={resolution}\n"
+        "ps5_framegen=1\n"
+        "lsfg=0\n"
         "resolution=1\n"
         "game_dynamic_resolution=1\n"
-        "log=1\n"
+        "log=0\n"
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(text, encoding="utf-8")

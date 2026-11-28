@@ -100,10 +100,26 @@ def build_builtin_shaders(nvn_dir: Path, out_dir: Path) -> None:
             if r.returncode != 0:
                 raise SystemExit(f"glslang failed on orbitals_hud.frag:\n{r.stdout}{r.stderr}")
 
+    fg_shader_dir = PS5_DIR / "shaders"
+    for fg_name in ("fg_luma.comp", "fg_flow.comp", "fg_warp.comp"):
+        fg_src = fg_shader_dir / fg_name
+        if not fg_src.is_file():
+            continue
+        fg_var = fg_name.replace(".", "_")
+        fg_out = out_dir / f"{fg_var}.h"
+        if not fg_out.is_file() or fg_out.stat().st_mtime < fg_src.stat().st_mtime:
+            r = subprocess.run(
+                [glslang, "-V", "--target-env", "vulkan1.3", "--vn", f"{fg_var}_spv", "-o", str(fg_out), str(fg_src)],
+                capture_output=True,
+                text=True,
+            )
+            if r.returncode != 0:
+                raise SystemExit(f"glslang failed on {fg_name}:\n{r.stdout}{r.stderr}")
+
 
 def compat_headers_mtime() -> float:
     mtimes = [p.stat().st_mtime for p in COMPAT_INC.glob("*.h") if p.is_file()]
-    for hname in ("orbitals_plat_ps5.h", "orbitals_hud_ps5.h"):
+    for hname in ("orbitals_plat_ps5.h", "orbitals_hud_ps5.h", "orbitals_fg_ps5.h"):
         hp = PS5_DIR / hname
         if hp.is_file():
             mtimes.append(hp.stat().st_mtime)
@@ -127,6 +143,10 @@ def stage_patched_nvn_file(src: Path, staged_dir: Path) -> Path:
     elif name == "vk_mem.c":
         # 1) Match PS5 16 KiB hardware page size (getpagesize() == 16384)
         text = text.replace("enum { PAGE = 4096,", "enum { PAGE = 16384,", 1)
+        # 1b) On PS5 (16 KiB HW pages), keep HOT_STREAK = 3 and staggered per-pool cooling every 600 frames:
+        # preserves locked 30.00 FPS (60 FPS FrameGen) in cutscenes (<1.5 ms mprotect) while preventing
+        # the 49 MB/frame stale hot-page upload bloat observed at HOT_COOL_FRAMES = 1800 in 2P settlement.
+        text = text.replace("HOT_STREAK = 3, HOT_COOL_FRAMES = 240", "HOT_STREAK = 3, HOT_COOL_FRAMES = 600", 1)
         text = text.replace("((key >> 12) * 0x9E3779B1u)", "((key >> 14) * 0x9E3779B1u)", 1)
         # 2) Shrink writeback ring from 256 MiB -> 64 MiB for PS5 memory headroom
         text = text.replace("enum { WR_SIZE = 256u << 20 };", "enum { WR_SIZE = 64u << 20 };", 1)
@@ -135,6 +155,75 @@ def stage_patched_nvn_file(src: Path, staged_dir: Path) -> Path:
             "VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,",
             "VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0,",
         )
+        if len(text) > 1000:
+            # 4) Stagger hot-page cooling across pools so no single frame ever triggers a mass mprotect storm
+            cool_anchor = (
+                "    if (frame % HOT_COOL_FRAMES == 0) {   // hot pages cool down: protected again at their next copy; written again, they come back within HOT_STREAK frames\n"
+                "        AcquireSRWLockShared(&g_lk);\n"
+                "        for (int i = 0; i < g_npool; i++) { pool_t_ *p = g_pool[i]; for (uint64_t k = 0; k < p->npages; k++) if (p->hot[k]) { p->hot[k] = 0; p->up[k] = 0; p->streak[k] = 0; } p->hot_n = 0; }   // copied (and protected) again at the next sync\n"
+                "        ReleaseSRWLockShared(&g_lk);\n"
+                "    }"
+            )
+            assert cool_anchor in text, "vk_mem.c hot-cool anchor missing"
+            text = text.replace(
+                cool_anchor,
+                "    {   // PS5: stagger hot-page cooling across pools (1/HOT_COOL_FRAMES per frame) to avoid TLB shootdown spikes\n"
+                "        uint64_t slot_ = frame % HOT_COOL_FRAMES;\n"
+                "        AcquireSRWLockShared(&g_lk);\n"
+                "        for (int i = (int)slot_; i < g_npool; i += HOT_COOL_FRAMES) { pool_t_ *p = g_pool[i]; if (!p->hot_n) continue; for (uint64_t k = 0; k < p->npages; k++) if (p->hot[k]) { p->hot[k] = 0; p->up[k] = 0; p->streak[k] = 0; } p->hot_n = 0; }\n"
+                "        ReleaseSRWLockShared(&g_lk);\n"
+                "    }",
+                1,
+            )
+            # 5) Hoist pool_find + g_lk outside wd_land's 5,000-block/frame loop and dedupe per-16K pre-writes
+            wd_anchor = (
+                "    for (uint32_t k = 0; k < n; k++, r += 68) {\n"
+                "        uint64_t blk = r[0], m = (uint64_t)r[2] << 32 | r[1]; const uint32_t *a = r + 4;\n"
+                "        if (!m || blk >= w->nblk) continue;\n"
+                "        uint64_t i0 = 64 * blk + (uint64_t)__builtin_ctzll(m), i1 = 64 * blk + 64 - (uint64_t)__builtin_clzll(m);\n"
+                "        dm_guest_write_prepare(g + i0, (size_t)(i1 - i0) * 4);\n"
+                "        for (uint64_t mm = m; mm; mm &= mm - 1) { int j = __builtin_ctzll(mm); g[64 * blk + j] = a[j]; changed++; }\n"
+                "        AcquireSRWLockShared(&g_lk);\n"
+                "        { pool_t_ *p = pool_find((uintptr_t)w->addr, w->len);\n"
+                "          if (p) { uint64_t cpg = UINT64_MAX; uint32_t *sp = NULL;\n"
+                "              for (uint64_t mm = m; mm; mm &= mm - 1) { int j = __builtin_ctzll(mm); uint64_t off = w->addr + 4 * (64 * blk + j) - p->base;\n"
+                "                  if (off / PAGE != cpg) { cpg = off / PAGE; sp = shadow_page(p, cpg); }\n"
+                "                  if (sp) sp[(off % PAGE) / 4] = a[j]; } } }\n"
+                "        ReleaseSRWLockShared(&g_lk);\n"
+                "    }"
+            )
+            assert wd_anchor in text, "vk_mem.c wd_land loop anchor missing"
+            text = text.replace(
+                wd_anchor,
+                "    { uint64_t last_pg_ = UINT64_MAX;\n"
+                "      AcquireSRWLockShared(&g_lk);\n"
+                "      pool_t_ *p = pool_find((uintptr_t)w->addr, w->len);\n"
+                "      uint64_t cpg = UINT64_MAX; uint32_t *sp = NULL;\n"
+                "      for (uint32_t k = 0; k < n; k++, r += 68) {\n"
+                "          uint64_t blk = r[0], m = (uint64_t)r[2] << 32 | r[1]; const uint32_t *a = r + 4;\n"
+                "          if (!m || blk >= w->nblk) continue;\n"
+                "          uint64_t i0 = 64 * blk + (uint64_t)__builtin_ctzll(m), i1 = 64 * blk + 64 - (uint64_t)__builtin_clzll(m);\n"
+                "          uintptr_t p0_ = ((uintptr_t)(g + i0)) >> 14, p1_ = ((uintptr_t)(g + i1) - 1u) >> 14;\n"
+                "          if (p0_ != last_pg_ || p1_ != last_pg_) { dm_guest_write_prepare(g + i0, (size_t)(i1 - i0) * 4); last_pg_ = p1_; }\n"
+                "          for (uint64_t mm = m; mm; mm &= mm - 1) { int j = __builtin_ctzll(mm); g[64 * blk + j] = a[j]; changed++; }\n"
+                "          if (p) {\n"
+                "              for (uint64_t mm = m; mm; mm &= mm - 1) { int j = __builtin_ctzll(mm); uint64_t off = w->addr + 4 * (64 * blk + j) - p->base;\n"
+                "                  if (off / PAGE != cpg) { cpg = off / PAGE; sp = shadow_page(p, cpg); }\n"
+                "                  if (sp) sp[(off % PAGE) / 4] = a[j]; }\n"
+                "          }\n"
+                "      }\n"
+                "      ReleaseSRWLockShared(&g_lk);\n"
+                "    }",
+                1,
+            )
+            # 6) Use real pthread_rwlock_t for vk_mem.c:g_lk (never paired with a CV) so readers never block each other
+            glk_anchor = "static SRWLOCK g_lk = SRWLOCK_INIT;"
+            assert glk_anchor in text, "vk_mem.c g_lk anchor missing"
+            text = text.replace(glk_anchor, "static pthread_rwlock_t g_lk = PTHREAD_RWLOCK_INITIALIZER;", 1)
+            text = text.replace("AcquireSRWLockShared(&g_lk)", "pthread_rwlock_rdlock(&g_lk)")
+            text = text.replace("ReleaseSRWLockShared(&g_lk)", "pthread_rwlock_unlock(&g_lk)")
+            text = text.replace("AcquireSRWLockExclusive(&g_lk)", "pthread_rwlock_wrlock(&g_lk)")
+            text = text.replace("ReleaseSRWLockExclusive(&g_lk)", "pthread_rwlock_unlock(&g_lk)")
     elif name == "nxs_rt.c":
         # 1) Fix mkdirs() skipping first 3 chars (Windows "C:\") on POSIX "/data/..." paths
         text = text.replace("for (wchar_t *p = w + 3; *p; p++)", "for (wchar_t *p = w + 1; *p; p++)", 1)
@@ -245,20 +334,31 @@ static int nxs_pack_load(ent *e) {
             1,
         )
     elif name == "vk_present.c":
-        # Wire custom Orbitals retro-anime L3+R3 HUD & Control Deck alpha-blended overlay pass
+        # Wire custom Orbitals retro-anime L3+R3 HUD & Control Deck + native Vulkan 2x Optical-Flow FrameGen
         text = text.replace(
             '#include "present_frag.h"',
-            '#include "present_frag.h"\n#include "orbitals_hud_frag.h"\n#include "orbitals_hud_ps5.h"',
+            '#include "present_frag.h"\n#include "orbitals_hud_frag.h"\n#include "orbitals_hud_ps5.h"\n#include "orbitals_fg_ps5.h"',
+            1,
+        )
+        text = text.replace(
+            "enum { PQ = 4, NFR = 3, TRING = 256, STAT_N = 300 };",
+            "enum { PQ = 4, NFR = 4, TRING = 256, STAT_N = 300 };",
+            1,
+        )
+        text = text.replace(
+            "uint32_t nimg = caps.minImageCount < 3 ? 3 : caps.minImageCount;",
+            "uint32_t nimg = caps.minImageCount < 4 ? 4 : caps.minImageCount;",
             1,
         )
         text = text.replace(
             "    int stretch_wide;\n} g_p;",
             "    int stretch_wide;\n"
-            "    /* PS5 Orbitals L3+R3 HUD overlay resources */\n"
+            "    /* PS5 Orbitals L3+R3 HUD overlay + deferred FrameGen 2nd present */\n"
             "    VkPipeline hud_pipe; VkFormat hud_pipe_fmt;\n"
             "    VkImage hud_img; VkImageView hud_view; vk_alloc hud_mem;\n"
             "    VkBuffer hud_stage; vk_alloc hud_stage_mem;\n"
             "    VkDescriptorSet hud_ds; int hud_ready; uint64_t hud_prev_ns;\n"
+            "    VkDescriptorSet fg_pend_ds; int fg_pend_hud;\n"
             "} g_p;",
             1,
         )
@@ -286,7 +386,7 @@ static int make_hud_pipeline(VkFormat fmt) {
     VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &fmt, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
     VkGraphicsPipelineCreateInfo pci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, 0, 2, st, &vi, &ia, NULL, &vp, &rs, &ms, NULL, &cb, &ds, g_p.pl,
                                         VK_NULL_HANDLE, 0, VK_NULL_HANDLE, -1};
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.hud_pipe);
+    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, VK_NULL_HANDLE, 1, &pci, NULL, &g_p.hud_pipe);
     vkDestroyShaderModule(g_vk.dev, vs, NULL); vkDestroyShaderModule(g_vk.dev, fs, NULL);
     if (r != VK_SUCCESS) { VKRED("HUD pipeline create failed (%d)", r); return -1; }
     g_p.hud_pipe_fmt = fmt;
@@ -343,19 +443,74 @@ static int ensure_hud_resources(void) {
             "    orbitals_hud_sync_present_state(&g_p.upscale, &g_p.sharpness);\n"
             "    int hud_on_ = orbitals_hud_is_visible() && ensure_hud_resources();\n"
             "    if (hud_on_ && orbitals_hud_render_rgba((uint8_t *)g_p.hud_stage_mem.map, now_ns())) {\n"
+            "        static int hud_up_logged_ = 0;\n"
+            "        if (!hud_up_logged_) { hud_up_logged_ = 1; uint32_t nz_ = 0; const uint8_t *hp_ = (const uint8_t *)g_p.hud_stage_mem.map; for (size_t hi_ = 3; hi_ < (size_t)ORBITALS_HUD_W * ORBITALS_HUD_H * 4u; hi_ += 4) if (hp_[hi_]) nz_++; VKLOG(\"present: HUD first upload nz_alpha=%u\", nz_); }\n"
+            "        vk_mem_barrier(f->cb, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);\n"
             "        vk_image_barrier(f->cb, g_p.hud_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,\n"
-            "                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);\n"
+            "                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);\n"
             "        VkBufferImageCopy hc_ = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {ORBITALS_HUD_W, ORBITALS_HUD_H, 1}};\n"
             "        vkCmdCopyBufferToImage(f->cb, g_p.hud_stage, g_p.hud_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &hc_);\n"
             "        vk_image_barrier(f->cb, g_p.hud_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,\n"
-            "                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);\n"
+            "                         VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);\n"
             "    }",
             1,
         )
         text = text.replace(
-            "    vkCmdDraw(f->cb, 3, 1, 0, 0);\n    vkCmdEndRendering(f->cb);",
+            "    vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,\n"
+            "                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);\n"
+            "    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, img->view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, VK_NULL_HANDLE,\n"
+            "                                    VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, {{{0, 0, 0, 1}}}};\n"
+            "    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, g_p.ext}, 1, 0, 1, &ca, NULL, NULL};\n"
+            "    vkCmdBeginRendering(f->cb, &ri);\n"
+            "    vkCmdBindPipeline(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pipe);\n"
+            "    vkCmdSetViewport(f->cb, 0, 1, &vp); vkCmdSetScissor(f->cb, 0, 1, &sc);\n"
+            "    vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &f->ds, 0, NULL);\n"
+            "    float mode = !have ? 1.0f : s > 1.01f && !stretch ? (float)g_p.upscale : 0.0f;\n"
+            "    if (mode == 3.0f && !g_p.upscale_logged) {\n"
+            "        g_p.upscale_logged = 1;\n"
+            "        VKLOG(\"present: FSR 1 EASU active, %.0fx%.0f -> %.0fx%.0f\", pw, ph, vw, vh);\n"
+            "    }\n"
+            "    float pc[12] = {u0, v0, u1, v1, mode, (float)(atomic_load(&g_p.count) + 1), pw, ph, g_p.sharpness, vw, vh, 0};\n"
+            "    vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);\n"
+            "    vkCmdDraw(f->cb, 3, 1, 0, 0);\n"
+            "    vkCmdEndRendering(f->cb);",
+            "    float mode = !have ? 1.0f : s > 1.01f && !stretch ? (float)g_p.upscale : 0.0f;\n"
+            "    if (mode == 3.0f && !g_p.upscale_logged) {\n"
+            "        g_p.upscale_logged = 1;\n"
+            "        VKLOG(\"present: FSR 1 EASU active, %.0fx%.0f -> %.0fx%.0f\", pw, ph, vw, vh);\n"
+            "    }\n"
+            "    float pc[12] = {u0, v0, u1, v1, mode, (float)(atomic_load(&g_p.count) + 1), pw, ph, g_p.sharpness, vw, vh, 0};\n"
+            "    VkDescriptorSet fg_mid_ds_ = VK_NULL_HANDLE, fg_curr_ds_ = VK_NULL_HANDLE;\n"
+            "    int fg_want_ = have && it->serial && orbitals_hud_framegen_enabled();\n"
+            "    int fg_res_ = 0;\n"
+            "    if (fg_want_ && orbitals_fg_ensure(g_p.ext.width, g_p.ext.height, g_p.pl, g_p.dsl, g_p.samp, present_vert_spv, sizeof present_vert_spv, present_frag_spv, sizeof present_frag_spv)) {\n"
+            "        fg_res_ = orbitals_fg_record(f->cb, f->ds, &vp, &sc, pc, &fg_mid_ds_, &fg_curr_ds_);\n"
+            "    } else if (!fg_want_) {\n"
+            "        orbitals_fg_reset();\n"
+            "    }\n"
+            "    vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,\n"
+            "                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);\n"
+            "    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, img->view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, VK_NULL_HANDLE,\n"
+            "                                    VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, {{{0, 0, 0, 1}}}};\n"
+            "    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, g_p.ext}, 1, 0, 1, &ca, NULL, NULL};\n"
+            "    vkCmdBeginRendering(f->cb, &ri);\n"
+            "    vkCmdBindPipeline(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pipe);\n"
+            "    if (fg_res_ > 0) {\n"
+            "        VkViewport fvp_ = {0, 0, W, H, 0, 1}; VkRect2D fsc_ = {{0, 0}, g_p.ext};\n"
+            "        float fpc_[12] = {0, 0, 1, 1, 0.0f, 0, W, H, 0, W, H, 0};\n"
+            "        VkDescriptorSet show_ds_ = (fg_res_ == 2) ? fg_mid_ds_ : fg_curr_ds_;\n"
+            "        vkCmdSetViewport(f->cb, 0, 1, &fvp_); vkCmdSetScissor(f->cb, 0, 1, &fsc_);\n"
+            "        vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &show_ds_, 0, NULL);\n"
+            "        vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof fpc_, fpc_);\n"
+            "    } else {\n"
+            "        vkCmdSetViewport(f->cb, 0, 1, &vp); vkCmdSetScissor(f->cb, 0, 1, &sc);\n"
+            "        vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &f->ds, 0, NULL);\n"
+            "        vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);\n"
+            "    }\n"
             "    vkCmdDraw(f->cb, 3, 1, 0, 0);\n"
             "    if (hud_on_) {\n"
+            "        static int hud_dr_log_ = 0;\n"
+            "        if (!hud_dr_log_ && atomic_load(&g_p.count) >= 120) { hud_dr_log_ = 1; VKLOG(\"present: HUD draw active f=%llu fg=%d\", (unsigned long long)atomic_load(&g_p.count), fg_res_); }\n"
             "        VkViewport hvp_ = {0, 0, W, H, 0, 1};\n"
             "        VkRect2D hsc_ = {{0, 0}, g_p.ext};\n"
             "        float hpc_[12] = {0, 0, 1, 1, 0, 0, (float)ORBITALS_HUD_W, (float)ORBITALS_HUD_H, 0, W, H, 0};\n"
@@ -368,8 +523,82 @@ static int ensure_hud_resources(void) {
             "    vkCmdEndRendering(f->cb);",
             1,
         )
+        fg_second_present = (
+            "    g_p.fg_pend_ds = (fg_res_ == 2) ? fg_curr_ds_ : VK_NULL_HANDLE;\n"
+            "    g_p.fg_pend_hud = (fg_res_ == 2) ? hud_on_ : 0;\n"
+            "    return 0;\n"
+            "}\n"
+            "\n"
+            "static void present_fg_second(void) {\n"
+            "    VkDescriptorSet fg_curr_ds_ = g_p.fg_pend_ds;\n"
+            "    int hud_on_ = g_p.fg_pend_hud;\n"
+            "    g_p.fg_pend_ds = VK_NULL_HANDLE;\n"
+            "    g_p.fg_pend_hud = 0;\n"
+            "    if (!fg_curr_ds_ || g_p.stale || !g_p.sc) return;\n"
+            "    float W = (float)g_p.ext.width, H = (float)g_p.ext.height;\n"
+            "    frame_t *f2_ = &g_p.fr[g_p.fi]; g_p.fi = (g_p.fi + 1) % NFR;\n"
+            "    if (f2_->used) { vkWaitForFences(g_vk.dev, 1, &f2_->fence, VK_TRUE, UINT64_MAX); vkResetFences(g_vk.dev, 1, &f2_->fence); }\n"
+            "    uint32_t idx2_ = 0;\n"
+            "    VkResult r2_ = vkAcquireNextImageKHR(g_vk.dev, g_p.sc, 250000000ull, f2_->acq, VK_NULL_HANDLE, &idx2_);\n"
+            "    if (r2_ == VK_SUCCESS || r2_ == VK_SUBOPTIMAL_KHR) {\n"
+            "        if (r2_ == VK_SUBOPTIMAL_KHR) g_p.stale = 1;\n"
+            "        present_image *img2_ = &g_p.images[idx2_];\n"
+            "        vkResetCommandPool(g_vk.dev, f2_->pool, 0);\n"
+            "        VkCommandBufferBeginInfo bi2_ = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};\n"
+            "        vkBeginCommandBuffer(f2_->cb, &bi2_);\n"
+            "        vk_image_barrier(f2_->cb, img2_->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,\n"
+            "                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);\n"
+            "        VkRenderingAttachmentInfo ca2_ = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, img2_->view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, VK_NULL_HANDLE,\n"
+            "                                          VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, {{{0, 0, 0, 1}}}};\n"
+            "        VkRenderingInfo ri2_ = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, g_p.ext}, 1, 0, 1, &ca2_, NULL, NULL};\n"
+            "        VkViewport fvp2_ = {0, 0, W, H, 0, 1}; VkRect2D fsc2_ = {{0, 0}, g_p.ext};\n"
+            "        float fpc2_[12] = {0, 0, 1, 1, 0.0f, 0, W, H, 0, W, H, 0};\n"
+            "        vkCmdBeginRendering(f2_->cb, &ri2_);\n"
+            "        vkCmdBindPipeline(f2_->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pipe);\n"
+            "        vkCmdSetViewport(f2_->cb, 0, 1, &fvp2_); vkCmdSetScissor(f2_->cb, 0, 1, &fsc2_);\n"
+            "        vkCmdBindDescriptorSets(f2_->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &fg_curr_ds_, 0, NULL);\n"
+            "        vkCmdPushConstants(f2_->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof fpc2_, fpc2_);\n"
+            "        vkCmdDraw(f2_->cb, 3, 1, 0, 0);\n"
+            "        if (hud_on_) {\n"
+            "            float hpc2_[12] = {0, 0, 1, 1, 0, 0, (float)ORBITALS_HUD_W, (float)ORBITALS_HUD_H, 0, W, H, 0};\n"
+            "            vkCmdBindPipeline(f2_->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.hud_pipe);\n"
+            "            vkCmdSetViewport(f2_->cb, 0, 1, &fvp2_); vkCmdSetScissor(f2_->cb, 0, 1, &fsc2_);\n"
+            "            vkCmdBindDescriptorSets(f2_->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &g_p.hud_ds, 0, NULL);\n"
+            "            vkCmdPushConstants(f2_->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof hpc2_, hpc2_);\n"
+            "            vkCmdDraw(f2_->cb, 3, 1, 0, 0);\n"
+            "        }\n"
+            "        vkCmdEndRendering(f2_->cb);\n"
+            "        vk_image_barrier(f2_->cb, img2_->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,\n"
+            "                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, 0);\n"
+            "        vkEndCommandBuffer(f2_->cb);\n"
+            "        VkSemaphoreSubmitInfo w2_ = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, NULL, f2_->acq, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0};\n"
+            "        VkSemaphoreSubmitInfo s2_ = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, NULL, img2_->ready, 0, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0};\n"
+            "        VkCommandBufferSubmitInfo cbi2_ = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, NULL, f2_->cb, 0};\n"
+            "        VkSubmitInfo2 si2_ = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2, NULL, 0, 1u, &w2_, 1, &cbi2_, 1, &s2_};\n"
+            "        VkPresentInfoKHR pi2_ = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &img2_->ready, 1, &g_p.sc, &idx2_, NULL};\n"
+            "        AcquireSRWLockExclusive(&g_vk.qlock);\n"
+            "        VkResult sr2_ = vkQueueSubmit2(g_vk.q, 1, &si2_, f2_->fence);\n"
+            "        if (sr2_ == VK_SUCCESS) (void)vkQueuePresentKHR(g_vk.q, &pi2_);\n"
+            "        ReleaseSRWLockExclusive(&g_vk.qlock);\n"
+            "        f2_->used = (sr2_ == VK_SUCCESS);\n"
+            "    } else { f2_->used = 0; }\n"
+            "}"
+        )
+        assert "    return 0;\n}\n\nstatic unsigned __stdcall present_main" in text, "vk_present.c present_one return anchor missing"
+        text = text.replace(
+            "    return 0;\n}\n\nstatic unsigned __stdcall present_main",
+            fg_second_present + "\n\nstatic unsigned __stdcall present_main",
+            1,
+        )
+        assert "        finish_item(n, &it, 0);\n    }" in text, "vk_present.c finish_item anchor missing"
+        text = text.replace(
+            "        finish_item(n, &it, 0);\n    }",
+            "        finish_item(n, &it, 0);\n        present_fg_second();\n    }",
+            1,
+        )
         text = text.replace(
             "    if (g_p.pipe) vkDestroyPipeline(g_vk.dev, g_p.pipe, NULL);",
+            "    orbitals_fg_shutdown();\n"
             "    if (g_p.pipe) vkDestroyPipeline(g_vk.dev, g_p.pipe, NULL);\n"
             "    if (g_p.hud_pipe) vkDestroyPipeline(g_vk.dev, g_p.hud_pipe, NULL);\n"
             "    if (g_p.hud_view) vkDestroyImageView(g_vk.dev, g_p.hud_view, NULL);\n"
@@ -416,9 +645,10 @@ def build_nvn(upstream: Path, out_dir: Path, sdk_root: Path, jobs: int) -> Path:
     c_flags = target_flags + [
         "-std=gnu17",
         "-march=znver2",
+        "-mavx2",
         "-mfma",
         "-ffp-contract=off",
-        "-O2",
+        "-O3",
         "-g0",
         "-w",
         "-fno-strict-aliasing",
@@ -451,7 +681,7 @@ def build_nvn(upstream: Path, out_dir: Path, sdk_root: Path, jobs: int) -> Path:
         "-mfma",
         "-mpopcnt",
         "-mf16c",
-        "-O2",
+        "-O3",
         "-g0",
         "-w",
         "-ffunction-sections",
@@ -473,7 +703,7 @@ def build_nvn(upstream: Path, out_dir: Path, sdk_root: Path, jobs: int) -> Path:
         "-march=znver2",
         "-mavx2",
         "-mfma",
-        "-O2",
+        "-O3",
         "-g0",
         "-w",
         "-ffunction-sections",
@@ -489,6 +719,7 @@ def build_nvn(upstream: Path, out_dir: Path, sdk_root: Path, jobs: int) -> Path:
         stage_patched_nvn_file(nvn_dir / "hle_nvn.c", staged_dir),
         PS5_DIR / "orbitals_nvn_host_ps5.c",
         PS5_DIR / "orbitals_vk_window_ps5.c",
+        PS5_DIR / "orbitals_fg_ps5.c",
     ]
     for sub in ("host", "gfx", "s2tex", "gen", "vk"):
         d = nvn_dir / sub

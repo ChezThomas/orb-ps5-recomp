@@ -39,6 +39,8 @@ void orbitals_hud_note_audio_underruns(uint64_t underruns);
 
 /* Live present settings synchronized with vk_present.c */
 void orbitals_hud_sync_present_state(int *upscale_io, float *sharpness_io);
+int orbitals_hud_framegen_enabled(void);
+void orbitals_hud_set_framegen(int enabled);
 
 /* Renders the 960x540 RGBA8 overlay into dst_rgba (must be ORBITALS_HUD_W*ORBITALS_HUD_H*4 bytes)
  * whenever dirty or telemetry refresh interval elapsed.

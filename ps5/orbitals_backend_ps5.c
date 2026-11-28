@@ -440,6 +440,16 @@ void video_poll(void) {
             }
         }
 
+        /* Switch Pro Controller virtual digital stick-direction bits (16..23) required by UE5 UI / Character Select */
+        if (ps.lx < -16000) ps.buttons |= (1ULL << 16);
+        if (ps.ly >  16000) ps.buttons |= (1ULL << 17);
+        if (ps.lx >  16000) ps.buttons |= (1ULL << 18);
+        if (ps.ly < -16000) ps.buttons |= (1ULL << 19);
+        if (ps.rx < -16000) ps.buttons |= (1ULL << 20);
+        if (ps.ry >  16000) ps.buttons |= (1ULL << 21);
+        if (ps.rx >  16000) ps.buttons |= (1ULL << 22);
+        if (ps.ry < -16000) ps.buttons |= (1ULL << 23);
+
         g_slots[s].connected = connected;
         staged[s] = ps;
         staged_conn[s] = connected;

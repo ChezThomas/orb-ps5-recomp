@@ -27,8 +27,10 @@
 
 enum {
     FT_HIST_N = 60,
-    MENU_ITEMS = 7,
+    MENU_ITEMS = 8,
 };
+
+extern void orbitals_scene_request(int height) __attribute__((weak));
 
 typedef struct {
     uint8_t r, g, b, a;
@@ -63,6 +65,8 @@ static _Atomic int g_cfg_inited = 0;
 static _Atomic int g_cfg_upscale = 2;     /* 0=Standard, 2=Sharp CAS, 3=FSR1 EASU */
 static _Atomic int g_cfg_sharp_pct = 50;  /* 0..100 */
 static _Atomic int g_cfg_fps_cap = 30;    /* 30 or 60 */
+static _Atomic int g_cfg_scene_res = 720; /* 0=GAME, 540, 720, 900, 1080 */
+static _Atomic int g_cfg_framegen = 0;    /* 0=OFF, 1=2x FLOW */
 static _Atomic int g_cfg_dynres = 1;      /* 0 or 1 */
 static _Atomic int g_cfg_dirty_vk = 0;
 static _Atomic uint64_t g_saved_toast_until_ns = 0;
@@ -99,6 +103,8 @@ static uint64_t g_last_nav_ns = 0;
 static void load_ini_defaults_once(void) {
     int expected = 0;
     if (!atomic_compare_exchange_strong(&g_cfg_inited, &expected, 1)) return;
+    const char *env_fg = getenv("ORBITALS_PS5_FRAMEGEN");
+    if (env_fg && *env_fg) atomic_store(&g_cfg_framegen, atoi(env_fg) ? 1 : 0);
     FILE *f = fopen(ORBITALS_PS5_DATA_ROOT "/Orbitals.ini", "r");
     if (!f) return;
     char line[256];
@@ -116,6 +122,18 @@ static void load_ini_defaults_once(void) {
         if (!strcasecmp(k, "ue_fps")) {
             int fv = atoi(v);
             atomic_store(&g_cfg_fps_cap, (fv >= 60) ? 60 : 30);
+        } else if (!strcasecmp(k, "scene_resolution")) {
+            int sr = atoi(v);
+            if (sr == 0 || sr == 540 || sr == 720 || sr == 900 || sr == 1080)
+                atomic_store(&g_cfg_scene_res, sr);
+        } else if (!strcasecmp(k, "ps5_framegen")) {
+            if (!env_fg || !*env_fg) atomic_store(&g_cfg_framegen, atoi(v) ? 1 : 0);
+        } else if (!strcasecmp(k, "ps5_hud")) {
+            int hm = atoi(v);
+            if (hm >= ORB_HUD_OFF && hm <= ORB_HUD_MENU) {
+                atomic_store(&g_mode, hm);
+                atomic_store(&g_dirty, 1);
+            }
         } else if (!strcasecmp(k, "game_dynamic_resolution")) {
             atomic_store(&g_cfg_dynres, atoi(v) ? 1 : 0);
         } else if (!strcasecmp(k, "upscale")) {
@@ -136,15 +154,17 @@ static void save_orbitals_ini(uint64_t now_ns) {
     const char *path = ORBITALS_PS5_DATA_ROOT "/Orbitals.ini";
     const char *tmp = ORBITALS_PS5_DATA_ROOT "/Orbitals.ini.tmp";
     int fps = atomic_load(&g_cfg_fps_cap);
+    int sres = atomic_load(&g_cfg_scene_res);
+    int fg = atomic_load(&g_cfg_framegen);
     int dyn = atomic_load(&g_cfg_dynres);
     int up = atomic_load(&g_cfg_upscale);
     int sh = atomic_load(&g_cfg_sharp_pct);
     const char *up_str = (up == 3) ? "fsr" : (up == 2) ? "sharp" : "standard";
 
     /* Preserve any other lines from existing Orbitals.ini, updating managed keys */
-    char out[4096];
+    char out[8192];
     size_t pos = 0;
-    int seen_fps = 0, seen_dyn = 0, seen_up = 0, seen_sh = 0;
+    int seen_fps = 0, seen_sres = 0, seen_fg = 0, seen_dyn = 0, seen_up = 0, seen_sh = 0;
     FILE *in = fopen(path, "r");
     if (in) {
         char line[256];
@@ -162,6 +182,16 @@ static void save_orbitals_ini(uint64_t now_ns) {
                 if (!strcasecmp(k, "ue_fps")) {
                     pos += (size_t)snprintf(out + pos, sizeof out - pos, "ue_fps=%d\n", fps);
                     seen_fps = 1;
+                    continue;
+                }
+                if (!strcasecmp(k, "scene_resolution")) {
+                    pos += (size_t)snprintf(out + pos, sizeof out - pos, "scene_resolution=%d\n", sres);
+                    seen_sres = 1;
+                    continue;
+                }
+                if (!strcasecmp(k, "ps5_framegen")) {
+                    pos += (size_t)snprintf(out + pos, sizeof out - pos, "ps5_framegen=%d\n", fg);
+                    seen_fg = 1;
                     continue;
                 }
                 if (!strcasecmp(k, "game_dynamic_resolution")) {
@@ -186,10 +216,12 @@ static void save_orbitals_ini(uint64_t now_ns) {
         }
         fclose(in);
     }
-    if (!seen_fps && pos + 32 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "ue_fps=%d\n", fps);
-    if (!seen_dyn && pos + 40 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "game_dynamic_resolution=%d\n", dyn);
-    if (!seen_up  && pos + 32 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "upscale=%s\n", up_str);
-    if (!seen_sh  && pos + 32 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "sharpness=%.2f\n", sh / 100.0);
+    if (!seen_fps  && pos + 32 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "ue_fps=%d\n", fps);
+    if (!seen_sres && pos + 32 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "scene_resolution=%d\n", sres);
+    if (!seen_fg   && pos + 32 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "ps5_framegen=%d\n", fg);
+    if (!seen_dyn  && pos + 40 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "game_dynamic_resolution=%d\n", dyn);
+    if (!seen_up   && pos + 32 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "upscale=%s\n", up_str);
+    if (!seen_sh   && pos + 32 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "sharpness=%.2f\n", sh / 100.0);
 
     FILE *of = fopen(tmp, "w");
     if (of) {
@@ -214,9 +246,9 @@ void orbitals_hud_cycle_mode(void) {
     orbitals_ps5_klog(msg);
 }
 
-int orbitals_hud_get_mode(void) { return atomic_load(&g_mode); }
-int orbitals_hud_is_visible(void) { return atomic_load(&g_mode) != ORB_HUD_OFF; }
-int orbitals_hud_menu_open(void) { return atomic_load(&g_mode) == ORB_HUD_MENU; }
+int orbitals_hud_get_mode(void) { load_ini_defaults_once(); return atomic_load(&g_mode); }
+int orbitals_hud_is_visible(void) { load_ini_defaults_once(); return atomic_load(&g_mode) != ORB_HUD_OFF; }
+int orbitals_hud_menu_open(void) { load_ini_defaults_once(); return atomic_load(&g_mode) == ORB_HUD_MENU; }
 
 void orbitals_hud_note_present(double frame_ms, uint32_t win_w, uint32_t win_h) {
     if (frame_ms > 0.5 && frame_ms < 2000.0) {
@@ -239,6 +271,17 @@ void orbitals_hud_note_gpu_ms(float gpu_ms) {
 
 void orbitals_hud_note_audio_underruns(uint64_t underruns) {
     atomic_store(&g_aud_underruns, underruns);
+}
+
+int orbitals_hud_framegen_enabled(void) {
+    load_ini_defaults_once();
+    return atomic_load(&g_cfg_framegen) ? 1 : 0;
+}
+
+void orbitals_hud_set_framegen(int enabled) {
+    load_ini_defaults_once();
+    atomic_store(&g_cfg_framegen, enabled ? 1 : 0);
+    atomic_store(&g_dirty, 1);
 }
 
 void orbitals_hud_sync_present_state(int *upscale_io, float *sharpness_io) {
@@ -297,12 +340,22 @@ int orbitals_hud_update_pad(uint32_t p1_btns, int p1_conn, uint32_t p2_btns, int
         } else if (rising & (HUD_BTN_LEFT | HUD_BTN_RIGHT | HUD_BTN_CROSS)) {
             int dir = (rising & HUD_BTN_LEFT) ? -1 : 1;
             switch (sel) {
-                case 0: /* HUD Mode */
-                    atomic_store(&g_mode, ORB_HUD_COMPACT);
+                case 0: { /* Native Vulkan 2x Optical-Flow FrameGen (LIVE) */
+                    int nf = atomic_load(&g_cfg_framegen) ? 0 : 1;
+                    atomic_store(&g_cfg_framegen, nf);
+                    orbitals_ps5_klog(nf ? "[orbitals-hud] FRAMEGEN -> 2x FLOW (ON)\n"
+                                         : "[orbitals-hud] FRAMEGEN -> OFF\n");
                     break;
-                case 1: { /* FPS Target (30/60) */
-                    int cur = atomic_load(&g_cfg_fps_cap);
-                    atomic_store(&g_cfg_fps_cap, (cur == 30) ? 60 : 30);
+                }
+                case 1: { /* 3D Scene Resolution (LIVE via orbitals_scene_request) */
+                    static const int res_opts[5] = { 0, 540, 720, 900, 1080 };
+                    int cur = atomic_load(&g_cfg_scene_res);
+                    int idx = 2;
+                    for (int k = 0; k < 5; ++k) if (res_opts[k] == cur) { idx = k; break; }
+                    idx = (idx + 5 + dir) % 5;
+                    int nr = res_opts[idx];
+                    atomic_store(&g_cfg_scene_res, nr);
+                    if (orbitals_scene_request) orbitals_scene_request(nr);
                     break;
                 }
                 case 2: { /* Upscaler (0=STD, 2=SHARP, 3=FSR1) */
@@ -322,14 +375,19 @@ int orbitals_hud_update_pad(uint32_t p1_btns, int p1_conn, uint32_t p2_btns, int
                     atomic_store(&g_cfg_dirty_vk, 1);
                     break;
                 }
-                case 4: { /* Dynamic Res ON/OFF */
+                case 4: { /* Target FPS (30/60) */
+                    int cur = atomic_load(&g_cfg_fps_cap);
+                    atomic_store(&g_cfg_fps_cap, (cur == 30) ? 60 : 30);
+                    break;
+                }
+                case 5: { /* Dynamic Res ON/OFF */
                     atomic_store(&g_cfg_dynres, atomic_load(&g_cfg_dynres) ? 0 : 1);
                     break;
                 }
-                case 5: /* Save to Orbitals.ini */
+                case 6: /* Save to Orbitals.ini */
                     if (rising & HUD_BTN_CROSS) save_orbitals_ini(now_ns);
                     break;
-                case 6: /* Close Deck */
+                case 7: /* Close Deck */
                     if (rising & HUD_BTN_CROSS) atomic_store(&g_mode, ORB_HUD_OFF);
                     break;
             }
@@ -627,16 +685,18 @@ static void render_compact_hud(uint8_t *buf) {
     /* Subtle divider */
     draw_rect(buf, x + 10, y + 25, w - 20, 1, (Rgba){88, 168, 240, 110});
 
-    /* Big FPS readout + Frame ms + GPU ms */
+    /* Big FPS readout + Frame ms + GPU ms + FG badge */
     float fps = atomic_load(&g_fps_ema);
     float fms = atomic_load(&g_frame_ms_ema);
     float gms = atomic_load(&g_gpu_ms);
-    Rgba fps_col = (fps >= 27.5f) ? COL_GOOD : (fps >= 19.5f) ? COL_WARN : COL_BAD;
+    int fg_on = atomic_load(&g_cfg_framegen);
+    float disp_fps = fg_on ? (fps * 2.0f > 60.0f ? 60.0f : fps * 2.0f) : fps;
+    Rgba fps_col = (disp_fps >= 27.5f) ? COL_GOOD : (disp_fps >= 19.5f) ? COL_WARN : COL_BAD;
 
     char s_fps[24], s_ms[40], s_gpu[40];
-    snprintf(s_fps, sizeof s_fps, "%4.1f", fps);
+    snprintf(s_fps, sizeof s_fps, "%4.1f", disp_fps);
     draw_text(buf, x + 12, y + 32, 2, fps_col, s_fps);
-    draw_text(buf, x + 64, y + 39, 1, COL_MUTED, "FPS");
+    draw_text(buf, x + 64, y + 39, 1, fg_on ? COL_GOOD : COL_MUTED, fg_on ? "FG2X" : "FPS");
 
     snprintf(s_ms, sizeof s_ms, "FRM %4.1fMS", fms);
     draw_text(buf, x + 12, y + 52, 1, COL_IVORY, s_ms);
@@ -691,7 +751,7 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
         for (int x = 0; x < ORBITALS_HUD_W; ++x)
             blend_px(buf, x, y, (Rgba){4, 10, 20, 96});
 
-    const int w = 504, h = 368;
+    const int w = 504, h = 402;
     const int x = (ORBITALS_HUD_W - w) / 2;
     const int y = (ORBITALS_HUD_H - h) / 2;
 
@@ -721,6 +781,8 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
 
     /* Menu items */
     int sel = atomic_load(&g_sel);
+    int fg_on = atomic_load(&g_cfg_framegen);
+    int sres = atomic_load(&g_cfg_scene_res);
     int fps_cap = atomic_load(&g_cfg_fps_cap);
     int up = atomic_load(&g_cfg_upscale);
     int sh = atomic_load(&g_cfg_sharp_pct);
@@ -728,22 +790,25 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
     int saved_toast = (now_ns < atomic_load(&g_saved_toast_until_ns));
 
     const char *labels[MENU_ITEMS] = {
-        "TELEMETRY HUD",
-        "TARGET FPS (ORBITALS.INI)",
+        "FRAMEGEN 2X (LIVE)",
+        "3D RESOLUTION (LIVE)",
         "UPSCALER (LIVE)",
         "SHARPNESS (LIVE)",
+        "TARGET FPS (INI)",
         "DYNAMIC RESOLUTION",
         "SAVE TO ORBITALS.INI",
         "CLOSE CONTROL DECK",
     };
     char vals[MENU_ITEMS][32];
-    snprintf(vals[0], sizeof vals[0], "COMPACT");
-    snprintf(vals[1], sizeof vals[1], "< %d FPS >", fps_cap);
+    snprintf(vals[0], sizeof vals[0], "< %s >", fg_on ? "2X FLOW" : "OFF");
+    if (sres) snprintf(vals[1], sizeof vals[1], "< %dP >", sres);
+    else snprintf(vals[1], sizeof vals[1], "< AUTO >");
     snprintf(vals[2], sizeof vals[2], "< %s >", (up == 3) ? "FSR 1 EASU" : (up == 2) ? "SHARP CAS" : "STANDARD");
     snprintf(vals[3], sizeof vals[3], "< %d%% >", sh);
-    snprintf(vals[4], sizeof vals[4], "< %s >", dyn ? "ON" : "OFF");
-    snprintf(vals[5], sizeof vals[5], saved_toast ? "SAVED!" : "PRESS X");
-    snprintf(vals[6], sizeof vals[6], "EXIT");
+    snprintf(vals[4], sizeof vals[4], "< %d FPS >", fps_cap);
+    snprintf(vals[5], sizeof vals[5], "< %s >", dyn ? "ON" : "OFF");
+    snprintf(vals[6], sizeof vals[6], saved_toast ? "SAVED!" : "PRESS X");
+    snprintf(vals[7], sizeof vals[7], "EXIT");
 
     for (int i = 0; i < MENU_ITEMS; ++i) {
         int ry = y + 76 + i * 34;
@@ -760,7 +825,7 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
                                (Rgba){56, 108, 164, 110}, (Rgba){0, 0, 0, 0}, 0);
         }
         draw_text(buf, rx + 26, ry + 10, 1, is_sel ? COL_IVORY : COL_MUTED, labels[i]);
-        Rgba vc = (i == 5 && saved_toast) ? COL_GOOD : is_sel ? COL_AMBER : COL_RIM_IN;
+        Rgba vc = ((i == 6 && saved_toast) || (i == 0 && fg_on)) ? COL_GOOD : is_sel ? COL_AMBER : COL_RIM_IN;
         int vw = (int)strlen(vals[i]) * 6;
         draw_text(buf, rx + rw - vw - 16, ry + 10, 1, vc, vals[i]);
     }
@@ -773,6 +838,7 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
 }
 
 int orbitals_hud_render_rgba(uint8_t *dst_rgba, uint64_t now_ns) {
+    load_ini_defaults_once();
     int mode = atomic_load(&g_mode);
     if (mode == ORB_HUD_OFF || !dst_rgba) return 0;
 
@@ -785,11 +851,14 @@ int orbitals_hud_render_rgba(uint8_t *dst_rgba, uint64_t now_ns) {
     g_anim_tick++;
     refresh_telemetry_caches(now_ns);
 
-    memset(dst_rgba, 0, (size_t)ORBITALS_HUD_W * ORBITALS_HUD_H * 4u);
+    /* Render in cached CPU RAM first so alpha blending never reads back from WC GPU staging memory */
+    static uint8_t s_cpu_rgba[ORBITALS_HUD_W * ORBITALS_HUD_H * 4u];
+    memset(s_cpu_rgba, 0, sizeof s_cpu_rgba);
     if (mode == ORB_HUD_COMPACT) {
-        render_compact_hud(dst_rgba);
+        render_compact_hud(s_cpu_rgba);
     } else if (mode == ORB_HUD_MENU) {
-        render_control_deck(dst_rgba, now_ns);
+        render_control_deck(s_cpu_rgba, now_ns);
     }
+    memcpy(dst_rgba, s_cpu_rgba, sizeof s_cpu_rgba);
     return 1;
 }

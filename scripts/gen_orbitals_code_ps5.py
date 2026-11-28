@@ -136,6 +136,53 @@ def stage_ps5_cpu_h(upstream: Path, gen_dir: Path) -> Path:
     return inc_dir
 
 
+def stage_ps5_hot_cpu_h(upstream: Path, gen_dir: Path) -> Path:
+    """Stage hot-chunk PS5 identity-memory cpu.h (M=0, keeps always_inline for top profiled chunks)."""
+    inc_dir = gen_dir / "ps5_inc_hot"
+    inc_dir.mkdir(parents=True, exist_ok=True)
+    cpu_h = (upstream / "runtime" / "cpu.h").read_text(encoding="utf-8")
+    orig_fn = (
+        "#define SWR_FN(n) static void n##_b(CPU* __restrict__ c, u8* __restrict__ M, u64 e); \\\n"
+        "  void n(CPU* __restrict__ c, u64 e){ n##_b(c,c->mem,e); } \\\n"
+        "  static void n##_b(CPU* __restrict__ c, u8* __restrict__ M, u64 e){"
+    )
+    assert orig_fn in cpu_h, "Unexpected SWR_FN macro in upstream cpu.h"
+    cpu_h = cpu_h.replace(
+        orig_fn,
+        "#define SWR_FN(n) void n(CPU* __restrict__ c, u64 e){ u8* const M = (u8*)0;",
+        1,
+    )
+    cpu_h = cpu_h.replace(
+        "#define MP(a)    (M + (u64)(a))",
+        "#define MP(a)    ((u8*)(uintptr_t)(u64)(a))",
+        1,
+    )
+    dst = inc_dir / "cpu.h"
+    if not dst.is_file() or dst.read_text(encoding="utf-8") != cpu_h:
+        dst.write_text(cpu_h, encoding="utf-8", newline="\n")
+    return inc_dir
+
+
+def load_chunk_tiers(path: Path | None) -> dict[str, str]:
+    """Parse hot_chunks.txt into {chunk_filename: 'O2' | 'O3'}. Optional 2nd token 'O3' selects superhot tier."""
+    if not path or not path.is_file():
+        return {}
+    out: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        s = line.split("#", 1)[0].strip()
+        if not s:
+            continue
+        parts = s.split()
+        cname = parts[0] if parts[0].endswith(".c") else f"{parts[0]}.c"
+        tier = "O3" if (len(parts) >= 2 and parts[1].upper() == "O3") else "O2"
+        out[cname] = tier
+    return out
+
+
+def load_hot_chunks(path: Path | None) -> set[str]:
+    return set(load_chunk_tiers(path).keys())
+
+
 def stage_ps5_module_c(build_dir: Path, game_data: Path) -> tuple[Path, Path]:
     """Offload ENT_OFF/ENT_FN (28.6 MiB .rodata) to ent_table.bin and ENT_ADDR/ENT_PTR (57.1 MiB .bss) to DMEM calloc."""
     mod_src = build_dir / "module.c"
@@ -243,6 +290,7 @@ def compile_code_archive(
     sdk_root: Path,
     opt: str,
     jobs: int,
+    hot_chunks_file: Path | None = None,
 ) -> Path:
     kit, tools, info = load_kit(sdk_root)
     place = lambda s: s.replace("{kit}", str(kit))
@@ -250,6 +298,8 @@ def compile_code_archive(
     ar = str(tools / "llvm-ar") if (tools / "llvm-ar").is_file() else (shutil.which("llvm-ar") or "ar")
 
     ps5_inc = stage_ps5_cpu_h(upstream, gen_dir)
+    ps5_inc_hot = stage_ps5_hot_cpu_h(upstream, gen_dir)
+    hot_set = load_hot_chunks(hot_chunks_file)
     mod_ps5, _ = stage_ps5_module_c(build_dir, game_data)
 
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -277,6 +327,24 @@ def compile_code_archive(
         f"-I{ps5_inc}",
         f"-I{upstream / 'runtime'}",
     ]
+    hot_flags = [
+        "-O2" if f == f"-O{opt}" else (f"-I{ps5_inc_hot}" if f == f"-I{ps5_inc}" else f)
+        for f in base_flags
+    ]
+    hot_flags.insert(hot_flags.index("-march=znver2") + 1, "-mavx2")
+    # Superhot tier (-O3 -mavx2 with loop rotation enabled) for top-8 UE5 + Wwise DSP chunks
+    superhot_flags: list[str] = []
+    skip_next = False
+    for idx_f, f in enumerate(hot_flags):
+        if skip_next:
+            skip_next = False
+            continue
+        if f == "-mllvm" and idx_f + 1 < len(hot_flags) and hot_flags[idx_f + 1] == "-rotation-max-header-size=0":
+            skip_next = True
+            continue
+        superhot_flags.append("-O3" if f == "-O2" else f)
+
+    hot_tiers = load_chunk_tiers(hot_chunks_file) if hot_chunks_file else {}
 
     # Invalidate cached .o files whenever flags, staged cpu.h, or main build_id change
     sig = hashlib.sha256(
@@ -288,6 +356,26 @@ def compile_code_archive(
         for old_o in obj_dir.glob("*.o"):
             old_o.unlink(missing_ok=True)
         sig_file.write_text(sig + "\n", encoding="utf-8")
+
+    # Selectively invalidate only chunks whose hot/superhot/cold tier changed
+    hot_state_file = obj_dir / ".hot_chunks.json"
+    prev_tiers: dict[str, str] = {}
+    if hot_state_file.is_file():
+        try:
+            loaded = json.loads(hot_state_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                prev_tiers = {c: "O2" for c in loaded}
+            elif isinstance(loaded, dict):
+                prev_tiers = dict(loaded)
+        except Exception:
+            prev_tiers = {}
+    all_keys = set(prev_tiers.keys()) | set(hot_tiers.keys())
+    changed_hot = {k for k in all_keys if prev_tiers.get(k) != hot_tiers.get(k)}
+    if changed_hot:
+        print(f"[cc] Selective -O2/-O3 hot-chunk tier changed for {len(changed_hot)} files -> recompiling only those")
+        for cname in sorted(changed_hot):
+            (obj_dir / (Path(cname).stem + ".o")).unlink(missing_ok=True)
+        hot_state_file.write_text(json.dumps(dict(sorted(hot_tiers.items())), indent=2) + "\n", encoding="utf-8")
 
     srcs = sorted(build_dir.glob("code_*.c"))
     srcs.append(mod_ps5)
@@ -304,7 +392,9 @@ def compile_code_archive(
         obj = obj_dir / (src.stem + ".o")
         if obj.is_file() and obj.stat().st_mtime >= src.stat().st_mtime and obj.stat().st_size > 0:
             return obj, None
-        cmd = [clang, *base_flags, "-c", str(src), "-o", str(obj)]
+        tier = hot_tiers.get(src.name)
+        flags = superhot_flags if tier == "O3" else (hot_flags if tier == "O2" else base_flags)
+        cmd = [clang, *flags, "-c", str(src), "-o", str(obj)]
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             return obj, f"{src.name}:\n{(res.stdout + res.stderr)[-2000:]}"
@@ -354,6 +444,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sdk", type=Path, default=SDK_ROOT)
     ap.add_argument("-O", dest="opt", default="z", choices=("0", "1", "2", "s", "z"))
     ap.add_argument("--jobs", type=int, default=6)
+    ap.add_argument("--hot-chunks", type=Path, default=PROJECT_ROOT / "ps5" / "hot_chunks.txt")
     args = ap.parse_args(argv)
 
     build_dir = generate_c(args.upstream.resolve(), args.game_data.resolve(), args.gen_dir.resolve())
@@ -366,6 +457,7 @@ def main(argv: list[str] | None = None) -> int:
         args.sdk.resolve(),
         args.opt,
         args.jobs,
+        hot_chunks_file=args.hot_chunks,
     )
     return 0
 

@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 extern void dm_gfx_shot_at(const char *path) __attribute__((weak));
+extern void orbitals_ps5_sample_hot_chunks(const char *out_path, int duration_ms) __attribute__((weak));
 extern int32_t sceKernelUsleep(uint32_t microseconds);
 
 static _Atomic uint64_t g_frame_count = 0;
@@ -49,6 +50,16 @@ static void *watchdog_main(void *arg) {
                 orbitals_ps5_klog("[orbitals-ps5] snap.flag -> requested " ORBITALS_PS5_SNAP_PATH "\n");
             } else {
                 orbitals_ps5_klog("[orbitals-ps5] snap.flag -> dm_gfx_shot_at unavailable\n");
+            }
+        }
+
+        /* 2b. On-demand lock-free guest CPU hot-chunk profiler (prof.flag) */
+        if (access(ORBITALS_PS5_DATA_ROOT "/prof.flag", F_OK) == 0) {
+            (void)unlink(ORBITALS_PS5_DATA_ROOT "/prof.flag");
+            if (orbitals_ps5_sample_hot_chunks != NULL) {
+                orbitals_ps5_klog("[orbitals-ps5] prof.flag -> sampling active guest threads for 12s...\n");
+                orbitals_ps5_sample_hot_chunks(ORBITALS_PS5_LOGS_DIR "/profile_ps5.txt", 12000);
+                orbitals_ps5_klog("[orbitals-ps5] prof.flag -> wrote " ORBITALS_PS5_LOGS_DIR "/profile_ps5.txt\n");
             }
         }
 

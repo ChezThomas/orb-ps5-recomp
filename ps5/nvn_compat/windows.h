@@ -273,8 +273,8 @@ static inline BOOL SetThreadPriority(HANDLE h, int p) {
     }
     int ps5_prio = 700;
     if (p >= THREAD_PRIORITY_TIME_CRITICAL) ps5_prio = 640;
-    else if (p >= THREAD_PRIORITY_HIGHEST) ps5_prio = 660;
-    else if (p >= THREAD_PRIORITY_ABOVE_NORMAL) ps5_prio = 675;
+    else if (p >= THREAD_PRIORITY_HIGHEST) ps5_prio = 655;
+    else if (p >= THREAD_PRIORITY_ABOVE_NORMAL) ps5_prio = 665;
     else if (p <= THREAD_PRIORITY_LOWEST) ps5_prio = 750;
     else if (p <= THREAD_PRIORITY_BELOW_NORMAL) ps5_prio = 725;
     (void)scePthreadSetprio(pt, ps5_prio);

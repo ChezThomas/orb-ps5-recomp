@@ -13,16 +13,98 @@ def test_ps5_real_thread_priorities_wired() -> None:
     build_rt = (ROOT / "scripts" / "build_orbitals_ps5.py").read_text(encoding="utf-8")
 
     assert "scePthreadSetprio(pt, ps5_prio)" in win_h
+    assert "ps5_prio = 655;" in win_h
+    assert "ps5_prio = 665;" in win_h
     assert "scePthreadSetprio(pthread_self(), 620)" in aud_c
     assert "ps5_nx_prio_" in build_rt
-    assert "scePthreadSetprio(pthread_self(), 660)" in build_rt
+    assert "scePthreadSetprio(pthread_self(), 630)" in build_rt
+    assert "ps5_wwise_boost_thunk" not in build_rt
+    assert "*(pthread_t*)hp" in build_rt
 
 
 def test_entry_sets_device_wb_and_256mb_staging() -> None:
     entry_c = (ROOT / "ps5" / "orbitals_entry_ps5.c").read_text(encoding="utf-8")
     assert 'setenv("NXRT_VK_WB_BASE_DEVICE", "1", 0);' in entry_c
     assert 'setenv("NXRT_VK_STAGING_MB", "256", 0);' in entry_c
+    assert 'setenv("NXRT_VK_COMPLETION_WAKE", "1", 0);' in entry_c
+    assert 'setenv("NXRT_VK_PUSH_DESC", "5", 0);' in entry_c
+    assert 'setenv("NXRT_VK_CB_RELEASE", "0", 0);' in entry_c
+    assert 'setenv("NXRT_VK_SPLIT_MS", "10", 0);' in entry_c
+    assert 'setenv("SWR_SYNC_TARGET_FENCE", "1", 0);' in entry_c
+    assert 'setenv("NXRT_VK_SLOW_MS", "250", 0);' in entry_c
     assert 'setenv("NXRT_VK_PHASES", "0", 0);' in entry_c
+
+
+def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool() -> None:
+    build_rt = (ROOT / "scripts" / "build_orbitals_ps5.py").read_text(encoding="utf-8")
+    build_nvn = (ROOT / "scripts" / "build_nvn_ps5.py").read_text(encoding="utf-8")
+    watchdog = (ROOT / "ps5" / "orbitals_watchdog_ps5.c").read_text(encoding="utf-8")
+
+    # smx_tick only submits real pulled frames (never zero-filled silence holes)
+    assert "if(pulled) swr_audio_submit_at(mix,pulled,end);" in build_rt
+    # audio_output_worker runs at high priority on PS5 + smooth 0.78x rate floor
+    assert 'plat_thread_high_priority();' in build_rt
+    assert "if(target<.78) target=.78;" in build_rt
+    # 5-tier Switch->PS5 priority hierarchy
+    assert "if(p <= 42) return 680;" in build_rt
+    assert "if(p <= 43) return 690;" in build_rt
+    assert "if(p <= 44) return 700;" in build_rt
+    # Non-blocking FrameGen 2nd present runs after finish_item() with 4-image swapchain
+    assert "finish_item(n, &it, 0);\\n        present_fg_second();" in build_nvn
+    assert "NFR = 4" in build_nvn
+    # NVN compiled with -O3 + AVX2 and staggered hot-page cooling (HOT_STREAK=3, HOT_COOL_FRAMES=600)
+    assert "HOT_STREAK = 3, HOT_COOL_FRAMES = 600" in build_nvn
+    assert '"-O3"' in build_nvn
+    assert '"-mavx2"' in build_nvn
+    # Live PS5 profiler hook wired
+    assert "orbitals_ps5_sample_hot_chunks" in build_rt
+    assert "prof.flag" in watchdog
+
+
+def test_stage_vk_mem_applies_staggered_hot_cool(tmp_path: Path) -> None:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import build_nvn_ps5 as bnvn
+
+    src = tmp_path / "vk_mem.c"
+    src.write_text(
+        "enum { PAGE = 4096, GRAN = 2u << 20, HOT_STREAK = 3, HOT_COOL_FRAMES = 240 };\n",
+        encoding="utf-8",
+    )
+    out = bnvn.stage_patched_nvn_file(src, tmp_path / "staged")
+    txt = out.read_text(encoding="utf-8")
+    assert "PAGE = 16384" in txt
+    assert "HOT_STREAK = 3, HOT_COOL_FRAMES = 600" in txt
+    assert "HOT_COOL_FRAMES = 240" not in txt
+
+
+def test_selective_o2_hot_chunks_loader(tmp_path: Path) -> None:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import gen_orbitals_code_ps5 as gcode
+
+    chunks = gcode.load_hot_chunks(ROOT / "ps5" / "hot_chunks.txt")
+    assert len(chunks) >= 38
+    assert "code_000.c" in chunks
+    assert "code_763.c" in chunks
+    assert all(c.endswith(".c") and "#" not in c for c in chunks)
+
+    # Verify stage_ps5_hot_cpu_h rewrites SWR_FN for M=0 while preserving always_inline
+    (tmp_path / "runtime").mkdir()
+    fake_src = tmp_path / "runtime" / "cpu.h"
+    fake_src.write_text(
+        "#define SWR_FN(n) static void n##_b(CPU* __restrict__ c, u8* __restrict__ M, u64 e); \\\n"
+        "  void n(CPU* __restrict__ c, u64 e){ n##_b(c,c->mem,e); } \\\n"
+        "  static void n##_b(CPU* __restrict__ c, u8* __restrict__ M, u64 e){\n"
+        "static inline __attribute__((always_inline)) int foo(void) { return 1; }\n",
+        encoding="utf-8",
+    )
+    hot_dir = gcode.stage_ps5_hot_cpu_h(tmp_path, tmp_path / "hot_inc")
+    out_h = (hot_dir / "cpu.h").read_text(encoding="utf-8")
+    assert "__attribute__((always_inline))" in out_h
+    assert "(u8*)0" in out_h
 
 
 def test_orbitals_hud_and_backend_hook_present() -> None:
@@ -40,3 +122,21 @@ def test_orbitals_hud_and_backend_hook_present() -> None:
     assert "orbitals_hud_update_pad" in back_c
     assert "orbitals_hud_frag_spv" in build_nvn
     assert "orbitals_hud_note_gpu_ms" in build_nvn
+
+
+def test_native_ps5_vulkan_framegen_wired() -> None:
+    for sname in ("fg_luma.comp", "fg_flow.comp", "fg_warp.comp"):
+        p = ROOT / "ps5" / "shaders" / sname
+        assert p.is_file(), f"Missing FrameGen compute shader {sname}"
+        txt = p.read_text(encoding="utf-8")
+        assert "#version 450" in txt
+    fg_c = (ROOT / "ps5" / "orbitals_fg_ps5.c").read_text(encoding="utf-8")
+    hud_c = (ROOT / "ps5" / "orbitals_hud_ps5.c").read_text(encoding="utf-8")
+    build_nvn = (ROOT / "scripts" / "build_nvn_ps5.py").read_text(encoding="utf-8")
+
+    assert "orbitals_fg_ensure" in fg_c
+    assert "orbitals_fg_record" in fg_c
+    assert "FRAMEGEN 2X (LIVE)" in hud_c
+    assert "3D RESOLUTION (LIVE)" in hud_c
+    assert "orbitals_fg_ps5.c" in build_nvn
+    assert "orbitals_fg_record(" in build_nvn

@@ -1,0 +1,69 @@
+#version 450
+/*
+ * orbitals-ps5-recomp — Native PS5 Vulkan FrameGen Pass 1:
+ * Downsample 1920x1080 RGBA8 history frame to 480x270 R8 luma + global scene-cut SAD.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0, std430) buffer SadBuf {
+    uint sad_sum;
+    uint tile_count;
+} u_sad;
+
+layout(set = 0, binding = 1) uniform sampler2D u_hist_curr;
+layout(set = 0, binding = 2) uniform sampler2D u_luma_prev;
+layout(set = 0, binding = 3, r8) uniform writeonly image2D u_luma_curr;
+
+layout(push_constant) uniform PC {
+    uint full_w;
+    uint full_h;
+    uint low_w;
+    uint low_h;
+    uint has_prev;
+    uint flags;
+    float cut_thresh;
+    float pad0;
+} pc;
+
+shared uint s_sad[256];
+
+float luma709(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+    uvec2 gid = gl_GlobalInvocationID.xy;
+    uint lid = gl_LocalInvocationIndex;
+    uint local_diff = 0u;
+
+    if (gid.x < pc.low_w && gid.y < pc.low_h) {
+        vec2 inv_low = 1.0 / vec2(float(pc.low_w), float(pc.low_h));
+        vec2 inv_full = 1.0 / vec2(float(pc.full_w), float(pc.full_h));
+        vec2 uv = (vec2(gid) + 0.5) * inv_low;
+        /* 4 bilinear taps cover the 4x4 full-res footprint cleanly */
+        vec2 o = inv_full;
+        float y = 0.25 * (
+            luma709(texture(u_hist_curr, uv + vec2(-o.x, -o.y)).rgb) +
+            luma709(texture(u_hist_curr, uv + vec2( o.x, -o.y)).rgb) +
+            luma709(texture(u_hist_curr, uv + vec2(-o.x,  o.y)).rgb) +
+            luma709(texture(u_hist_curr, uv + vec2( o.x,  o.y)).rgb)
+        );
+        imageStore(u_luma_curr, ivec2(gid), vec4(y, 0.0, 0.0, 1.0));
+        if (pc.has_prev != 0u) {
+            float yp = texture(u_luma_prev, uv).r;
+            local_diff = uint(abs(y - yp) * 255.0 + 0.5);
+        }
+    }
+
+    s_sad[lid] = local_diff;
+    barrier();
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (lid < stride) s_sad[lid] += s_sad[lid + stride];
+        barrier();
+    }
+    if (lid == 0u && pc.has_prev != 0u) {
+        atomicAdd(u_sad.sad_sum, s_sad[0]);
+        atomicAdd(u_sad.tile_count, 1u);
+    }
+}

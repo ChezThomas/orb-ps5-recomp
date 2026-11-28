@@ -188,16 +188,40 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "void plat_install_crash_handler(void){ orbitals_vm_install_fault_handlers(); }",
         1,
     )
+    assert "void plat_thread_low_priority(void){ }" in plat_c, "plat.c low_priority anchor missing"
+    assert "void plat_thread_high_priority(void){ }" in plat_c, "plat.c high_priority anchor missing"
     plat_c = plat_c.replace(
-        "void plat_thread_low_priority(void){ }\nvoid plat_thread_high_priority(void){ }",
+        "void plat_thread_low_priority(void){ }",
         "extern int32_t scePthreadSetprio(pthread_t thread, int prio);\n"
-        "void plat_thread_low_priority(void){ (void)scePthreadSetprio(pthread_self(), 735); }\n"
-        "void plat_thread_high_priority(void){ (void)scePthreadSetprio(pthread_self(), 660); }",
+        "void plat_thread_low_priority(void){ (void)scePthreadSetprio(pthread_self(), 735); }",
+        1,
+    )
+    plat_c = plat_c.replace(
+        "void plat_thread_high_priority(void){ }",
+        "void plat_thread_high_priority(void){ (void)scePthreadSetprio(pthread_self(), 630); }",
         1,
     )
     write_if_changed(staged_dir / "plat.c", plat_c)
 
-    # 3) audio.c: replace SDL2 dlopen backend with PS5 libSceAudioOut 240<->256 ring
+    # 3) audio.c + audio_queue.h: PS5 libSceAudioOut 240<->256 ring, high-priority output worker,
+    #    75% reserve deadband + 0.78x rate floor so 2P CPU dips never pitch-warp into slow-motion noise.
+    aq_h = (rt / "audio_queue.h").read_text(encoding="utf-8")
+    aq_anchor = "  double target=smooth?(double)q->count/(double)q->reserve:1.0;"
+    assert aq_anchor in aq_h, "audio_queue.h target anchor missing"
+    aq_h = aq_h.replace(
+        aq_anchor,
+        "  double target=(!smooth || q->count*4 >= q->reserve*3) ? 1.0 : (double)q->count/(double)q->reserve;",
+        1,
+    )
+    aq_floor_anchor = "  if(target>1) target=1; if(target<.02) target=.02;"
+    assert aq_floor_anchor in aq_h, "audio_queue.h floor anchor missing"
+    aq_h = aq_h.replace(
+        aq_floor_anchor,
+        "  if(target>1) target=1; if(target<.78) target=.78;",
+        1,
+    )
+    write_if_changed(staged_dir / "audio_queue.h", aq_h)
+
     audio_c = (rt / "audio.c").read_text(encoding="utf-8")
     audio_c = '#include "orbitals_plat_ps5.h"\n' + audio_c
     audio_c = re.sub(
@@ -217,6 +241,19 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     audio_c = audio_c.replace(
         "while(sdl.queue(device,dst,frames*4)!=0 && !audio_stopping()) plat_sleep_ns(5000000);",
         "while(orbitals_audio_ps5_write_s16(dst,frames)!=0 && !audio_stopping()) plat_sleep_ns(2000000);",
+        1,
+    )
+    assert "#if defined(_WIN32)\n  plat_thread_high_priority();\n#endif" in audio_c, "audio.c prio anchor missing"
+    audio_c = audio_c.replace(
+        "#if defined(_WIN32)\n  plat_thread_high_priority();\n#endif",
+        "  plat_thread_high_priority();",
+        1,
+    )
+    reserve_anchor = "  output_queue.reserve= on? 1440 : 4800; output_queue.prime= on? 960 : 2400;"
+    assert reserve_anchor in audio_c, "audio.c low_latency reserve anchor missing"
+    audio_c = audio_c.replace(
+        reserve_anchor,
+        "  output_queue.reserve= on? 2400 : 4800; output_queue.prime= on? 1200 : 2400;",
         1,
     )
     write_if_changed(staged_dir / "audio.c", audio_c)
@@ -247,7 +284,10 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     glue_c = glue_c.replace("pthread_setname_np(pthread_self(),b);", "pthread_set_name_np(pthread_self(),b);", 1)
     write_if_changed(staged_dir / "nvn_glue.c", glue_c)
 
-    # 6) nvn_hook.c: remove posix_spawnp & <spawn.h> on PS5 (always offline cache)
+    # 6) nvn_hook.c: remove posix_spawnp & <spawn.h> on PS5 (always offline cache).
+    #    Note: do NOT permanently promote callers of nn::audio::WriteOutputStream — UE5/Wwise
+    #    dispatches WriteOutputStream across general TaskGraph worker threads, so promoting
+    #    them to 635 causes 9 general UE5 workers to preempt NVN translation (665) & present (655).
     hook_c = (rt / "nvn_hook.c").read_text(encoding="utf-8")
     hook_c = hook_c.replace("#include <spawn.h>", "/* PS5: no spawn.h */")
     hook_c = hook_c.replace(
@@ -280,12 +320,20 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
             "int shader_proc_compile(const char* a, const char* b, u8** c, u32* d, u32* e){ (void)a;(void)b;(void)c;(void)d;(void)e; return -1; }\n"
             "int shader_proc_compile_cs(const char* a, u8** b, u32* c, u32* d){ (void)a;(void)b;(void)c;(void)d; return -1; }\n",
         )
-    # 8b) kernel.c: map Switch guest thread priorities (Wwise audio prio<40 -> 645, normal -> 700, workers prio>46 -> 730)
+    # 8b) kernel.c: 5-tier Switch->PS5 priority hierarchy so UE5 TaskGraph workers
+    # never preempt audio (620/630/640), present (655), or NVN translation (665),
+    # while keeping prio-44 TaskGraph/AkJob workers close to prio-43 (700 vs 690).
     kern_c = (rt / "kernel.c").read_text(encoding="utf-8")
     kern_c = (
         "#include <pthread.h>\n"
         "extern int32_t scePthreadSetprio(pthread_t thread, int prio);\n"
-        "static inline int ps5_nx_prio_(int p){ return (p < 40) ? 645 : (p <= 46) ? 700 : 730; }\n"
+        "static inline int ps5_nx_prio_(int p){\n"
+        "  if(p < 40) return 640;\n"
+        "  if(p <= 42) return 680;\n"
+        "  if(p <= 43) return 690;\n"
+        "  if(p <= 44) return 700;\n"
+        "  return 735;\n"
+        "}\n"
         + kern_c
     )
     kern_c = kern_c.replace(
@@ -293,19 +341,101 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "  (void)scePthreadSetprio(pthread_self(), ps5_nx_prio_(t->prio));\n  swr_fpcr_apply(c);",
         1,
     )
+    svc0d_anchor = "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; x[0]=0; return; }"
+    assert svc0d_anchor in kern_c, "kernel.c SVC 0x0D anchor missing"
     kern_c = kern_c.replace(
-        "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; x[0]=0; return; }",
-        "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; void* hp=__atomic_load_n(&n->host,__ATOMIC_ACQUIRE); if(hp) (void)scePthreadSetprio((pthread_t)hp, ps5_nx_prio_(n->prio)); x[0]=0; return; }",
+        svc0d_anchor,
+        "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; void* hp=__atomic_load_n(&n->host,__ATOMIC_ACQUIRE); if(hp) (void)scePthreadSetprio(*(pthread_t*)hp, ps5_nx_prio_(n->prio)); x[0]=0; return; }",
         1,
     )
+    kern_c += """
+/* Lock-free guest PC/LR hot-bucket sampler for PS5 selective -O2 PGO */
+void orbitals_ps5_sample_hot_chunks(const char *out_path, int duration_ms) {
+    enum { NB = 2560 }; /* 2560 x 64 KiB = 160 MiB covering [0x40000000 .. 0x4A000000) */
+    uint32_t *hits = (uint32_t *)calloc(NB, sizeof(uint32_t));
+    if (!hits) return;
+    uint64_t total = 0, active_hits = 0;
+    int iters = duration_ms / 2;
+    if (iters < 100) iters = 100;
+    for (int it = 0; it < iters; ++it) {
+        int nt = g_nthreads;
+        if (nt > 256) nt = 256;
+        for (int i = 0; i < nt; ++i) {
+            KThread *t = g_threads[i];
+            if (!t || t->state != 1 || t->wait_kind != 0) continue;
+            u64 a = t->cpu.x[30];
+            if (a < 0x40000000ULL || a >= 0x4A000000ULL) a = t->cpu.pc;
+            if (a >= 0x40000000ULL && a < 0x4A000000ULL) {
+                hits[(a - 0x40000000ULL) >> 16]++;
+                active_hits++;
+            }
+            total++;
+        }
+        plat_sleep_ns(2000000ULL); /* 2 ms */
+    }
+    FILE *f = fopen(out_path, "w");
+    if (f) {
+        fprintf(f, "# PS5 guest hot-bucket profile: total=%llu active=%llu\\n",
+                (unsigned long long)total, (unsigned long long)active_hits);
+        for (int b = 0; b < NB; ++b) {
+            if (hits[b] > 0) {
+                fprintf(f, "0x%08llx %u\\n", (unsigned long long)(0x40000000ULL + ((u64)b << 16)), hits[b]);
+            }
+        }
+        fclose(f);
+    }
+    free(hits);
+}
+"""
     write_if_changed(staged_dir / "kernel.c", kern_c)
 
-    # 8c) svc_core.c: publish live Switch 2 audsmx underrun counter to the Orbitals PS5 HUD
+    # 8c) svc_core.c: publish live Switch 2 audsmx underrun counter, high-priority aout_clock,
+    # and never inject zero-filled silence holes on partial/empty smx_pull underruns (lets
+    # audio.c adaptive slowdown & 240-sample fade envelope work cleanly without crackling).
     svc_c = (rt / "svc_core.c").read_text(encoding="utf-8")
     svc_c = '#include "orbitals_hud_ps5.h"\n' + svc_c
     svc_c = svc_c.replace(
         "  if(take<frames) s->underruns++;",
         "  if(take<frames){ s->underruns++; orbitals_hud_note_audio_underruns(s->underruns); }",
+        1,
+    )
+    svc_c = svc_c.replace(
+        "    memset(mix,0,sizeof mix);\n"
+        "    for(SmxStream* s=g_smx;s;s=s->next){\n"
+        "      if(!s->opened) continue;\n"
+        "      smx_pull(s,mix,SWR_AUDIO_FRAMES);",
+        "    memset(mix,0,sizeof mix);\n"
+        "    u32 pulled=0;\n"
+        "    for(SmxStream* s=g_smx;s;s=s->next){\n"
+        "      if(!s->opened) continue;\n"
+        "      u32 got=smx_pull(s,mix,SWR_AUDIO_FRAMES);\n"
+        "      if(got>pulled) pulled=got;",
+        1,
+    )
+    svc_c = svc_c.replace(
+        "    pm_unlock(&g_smx_lk);\n"
+        "    swr_audio_submit_at(mix,SWR_AUDIO_FRAMES,end);",
+        "    pm_unlock(&g_smx_lk);\n"
+        "    if(pulled) swr_audio_submit_at(mix,pulled,end);",
+        1,
+    )
+    smx_ev_anchor = "      /* the SDK writes when its data event says there is room */\n      if(s->data_ev) kevent_signal(s->data_ev);"
+    assert smx_ev_anchor in svc_c, "svc_core.c smx_tick data_ev anchor missing"
+    svc_c = svc_c.replace(
+        smx_ev_anchor,
+        "      /* Honor Switch 2 notify_mode==2 threshold (notify_frames=1536) while always waking on underrun */\n"
+        "      if(s->data_ev){\n"
+        "        int sig = (got < SWR_AUDIO_FRAMES) || (s->notify_mode != 2) || !s->notify_frames || (s->notify_frames >= s->cap);\n"
+        "        if(!sig){ u32 r2=gr32(s->buf+64+4), w2=gr32(s->buf+4096+4); u32 f2=(r2<s->cap && w2<s->cap)? (w2>=r2? w2-r2 : w2+s->cap-r2) : 0; sig = (f2 <= s->notify_frames); }\n"
+        "        if(sig) kevent_signal(s->data_ev);\n"
+        "      }",
+        1,
+    )
+    aout_anchor = "static void aout_clock(void* arg){ (void)arg; for(;;){ aout_tick(); smx_tick(); plat_sleep_ns(2500000); } }"
+    assert aout_anchor in svc_c, "svc_core.c aout_clock anchor missing"
+    svc_c = svc_c.replace(
+        aout_anchor,
+        "static void aout_clock(void* arg){ (void)arg; plat_thread_high_priority(); for(;;){ aout_tick(); smx_tick(); plat_sleep_ns(2500000); } }",
         1,
     )
     write_if_changed(staged_dir / "svc_core.c", svc_c)
@@ -353,6 +483,7 @@ def build_runtime(upstream: Path, out_dir: Path, sdk_root: Path, jobs: int) -> P
     cflags = target_flags + [
         "-std=gnu17",
         "-march=znver2",
+        "-mavx2",
         "-mfma",
         "-ffp-contract=off",
         "-O2",
