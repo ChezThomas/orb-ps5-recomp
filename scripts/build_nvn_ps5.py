@@ -443,6 +443,54 @@ def stage_patched_nvn_file(src: Path, staged_dir: Path) -> Path:
                 '    if (ps5_uma_on()) VKLOG("PS5 UMA zero-copy active: %llu pools (%.1f MB)", (unsigned long long)atomic_load(&s_uma_pools), atomic_load(&s_uma_bytes) / 1048576.0);\n' + tick_anchor,
                 1,
             )
+            # 5c) UMA O(1) fast-path in vkm_use_(), vkm_sync_all(), and skip redundant full-pipeline barriers in vkm_gpu_writebacks()
+            use_fast_anchor = (
+                "    if (recording && g_use_fast && g_seen_on && g_seen[h].addr == addr && g_seen[h].len == len && g_seen[h].pgen == pgen && g_seen[h].buf) {\n"
+                "        uint64_t now = nvn_dirty_now(); uint32_t ep = atomic_load(&g_sub_epoch);"
+            )
+            assert use_fast_anchor in text, "vk_mem.c vkm_use_ fast anchor missing"
+            text = text.replace(
+                use_fast_anchor,
+                "    if (recording && g_use_fast && g_seen_on && g_seen[h].addr == addr && g_seen[h].len == len && g_seen[h].pgen == pgen && g_seen[h].buf) {\n"
+                "        if (g_seen[h].pool && g_seen[h].pool->uma) { s_use_hit++; if (buf) *buf = g_seen[h].buf; if (off) *off = g_seen[h].off; return 1; }\n"
+                "        uint64_t now = nvn_dirty_now(); uint32_t ep = atomic_load(&g_sub_epoch);",
+                1,
+            )
+            syncall_anchor = "        pool_t_ *p = g_pool[i];\n        uint64_t from = p->cursor < p->npages ? p->cursor : 0"
+            assert syncall_anchor in text, "vk_mem.c vkm_sync_all anchor missing"
+            text = text.replace(
+                syncall_anchor,
+                "        pool_t_ *p = g_pool[i];\n        if (p->uma) { g_rr = (i + 1) % g_npool; continue; }\n        uint64_t from = p->cursor < p->npages ? p->cursor : 0",
+                1,
+            )
+            wbs_anchor = (
+                "    vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,\n"
+                "                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);\n"
+                "    for (int i = 0; i < count; i++) {\n"
+                "        if (ranges[i].land) gpu_wrote_base(&ranges[i], cb);\n"
+                "        else gpu_wrote(ranges[i].a, ranges[i].n, 1);\n"
+                "    }\n"
+                "    wb_to_host(cb);"
+            )
+            assert wbs_anchor in text, "vk_mem.c vkm_gpu_writebacks anchor missing"
+            text = text.replace(
+                wbs_anchor,
+                "    { int need_copy_ = 0;\n"
+                "      for (int i = 0; i < count; i++) {\n"
+                "          if (ranges[i].land || !wb_skip(ranges[i].a, ranges[i].n, 0)) { need_copy_ = 1; break; }\n"
+                "      }\n"
+                "      if (need_copy_) {\n"
+                "          vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,\n"
+                "                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);\n"
+                "          for (int i = 0; i < count; i++) {\n"
+                "              if (ranges[i].land) gpu_wrote_base(&ranges[i], cb);\n"
+                "              else gpu_wrote(ranges[i].a, ranges[i].n, 1);\n"
+                "          }\n"
+                "      }\n"
+                "      wb_to_host(cb);\n"
+                "    }",
+                1,
+            )
             # 6) Use real pthread_rwlock_t for vk_mem.c:g_lk (never paired with a CV) so readers never block each other
             glk_anchor = "static SRWLOCK g_lk = SRWLOCK_INIT;"
             assert glk_anchor in text, "vk_mem.c g_lk anchor missing"

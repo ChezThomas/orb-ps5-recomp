@@ -348,6 +348,23 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; void* hp=__atomic_load_n(&n->host,__ATOMIC_ACQUIRE); if(hp) (void)scePthreadSetprio(*(pthread_t*)hp, ps5_nx_prio_(n->prio)); x[0]=0; return; }",
         1,
     )
+    # Promote ONLY the single Wwise guest audio thread waiting on "sysmix stream data" to PS5 prio 645
+    # (below aout_clock 630, above present_main 655 / aq_main 665 / UE5 680-700) so 3D load spikes never cause audio underruns.
+    wait_anchor = '    t->woken=0; t->wait_kind=1; t->wait_name= n? objs[0]->name : "sleep"; t->wait_timeout=timeout;'
+    assert wait_anchor in kern_c, "kernel.c svc_wait_sync wait_name anchor missing"
+    kern_c = kern_c.replace(
+        wait_anchor,
+        wait_anchor + "\n"
+        '    if(n && objs[0]->name && !strcmp(objs[0]->name, "sysmix stream data")) {\n'
+        "      static __thread int ps5_wwise_smx_boosted_ = 0;\n"
+        "      if(!ps5_wwise_smx_boosted_) {\n"
+        "        ps5_wwise_smx_boosted_ = 1;\n"
+        "        (void)scePthreadSetprio(pthread_self(), 645);\n"
+        '        LOG("[ps5-prio] promoted Wwise sysmix stream thread tid=%llu -> prio 645\\n", (unsigned long long)t->id);\n'
+        "      }\n"
+        "    }",
+        1,
+    )
     kern_c += """
 /* Lock-free guest PC/LR hot-bucket sampler for PS5 selective -O2 PGO */
 void orbitals_ps5_sample_hot_chunks(const char *out_path, int duration_ms) {
