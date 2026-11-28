@@ -77,7 +77,45 @@ def build_builtin_shaders(nvn_dir: Path, out_dir: Path) -> None:
             continue
         var = name.replace(".", "_")
         out = out_dir / f"{var}.h"
-        inputs = [f, *fsr_inputs] if name == "present.frag" else [f]
+        if name == "present.frag":
+            # Stage a PS5 copy of present.frag that alpha-blends set=1 hud_tex in the same single draw pass
+            # whenever pc.sharp.w > 0.5 (zero extra pipeline, zero hardware blend quirk on RADV NAVI21).
+            pf_src = f.read_text(encoding="utf-8")
+            assert "layout(set = 0, binding = 0) uniform sampler2D src;" in pf_src, "present.frag src anchor missing"
+            pf_src = pf_src.replace(
+                "layout(set = 0, binding = 0) uniform sampler2D src;",
+                "layout(set = 0, binding = 0) uniform sampler2D src;\n"
+                "layout(set = 1, binding = 0) uniform sampler2D hud_tex;",
+                1,
+            )
+            pf_src = pf_src.replace(
+                "void main() {",
+                "vec3 compose_hud(vec3 base) {\n"
+                "    if (pc.sharp.w > 0.5) {\n"
+                "        vec2 huv = gl_FragCoord.xy / max(pc.sharp.yz, vec2(1.0));\n"
+                "        vec4 h = texture(hud_tex, huv);\n"
+                "        return mix(base, h.rgb, h.a);\n"
+                "    }\n"
+                "    return base;\n"
+                "}\n"
+                "void main() {",
+                1,
+            )
+            pf_src = pf_src.replace("o = vec4(texture(src, uv).rgb, 1.0); return;", "o = vec4(compose_hud(texture(src, uv).rgb), 1.0); return;", 1)
+            pf_src = pf_src.replace("o = vec4(presentEasu(), 1.0); return;", "o = vec4(compose_hud(presentEasu()), 1.0); return;", 1)
+            pf_src = pf_src.replace("o = vec4(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), 1.0);", "o = vec4(compose_hud(mix(mix(a, b, f.x), mix(c, d, f.x), f.y)), 1.0);", 1)
+            pf_src = pf_src.replace("o = vec4(c, 1.0);", "o = vec4(compose_hud(c), 1.0);", 1)
+            staged_pf = out_dir / "present_ps5.frag"
+            write_if_changed(staged_pf, pf_src)
+            r = subprocess.run(
+                [glslang, "-V", "--target-env", "vulkan1.3", f"-I{shader_dir}", "--vn", f"{var}_spv", "-o", str(out), str(staged_pf)],
+                capture_output=True,
+                text=True,
+            )
+            if r.returncode != 0:
+                raise SystemExit(f"glslang failed on present_ps5.frag:\n{r.stdout}{r.stderr}")
+            continue
+        inputs = [f]
         if out.is_file() and out.stat().st_mtime >= max(p.stat().st_mtime for p in inputs):
             continue
         r = subprocess.run(
@@ -357,7 +395,7 @@ static int nxs_pack_load(ent *e) {
             "    VkPipeline hud_pipe; VkFormat hud_pipe_fmt;\n"
             "    VkImage hud_img; VkImageView hud_view; vk_alloc hud_mem;\n"
             "    VkBuffer hud_stage; vk_alloc hud_stage_mem;\n"
-            "    VkDescriptorSet hud_ds; int hud_ready; uint64_t hud_prev_ns;\n"
+            "    VkDescriptorSet hud_ds; VkDescriptorSet dummy_ds; int hud_ready; uint64_t hud_prev_ns;\n"
             "    VkDescriptorSet fg_pend_ds; int fg_pend_hud;\n"
             "} g_p;",
             1,
@@ -394,8 +432,7 @@ static int make_hud_pipeline(VkFormat fmt) {
 }
 
 static int ensure_hud_resources(void) {
-    if (g_p.hud_ready) return (make_hud_pipeline(g_p.fmt) == 0);
-    if (make_hud_pipeline(g_p.fmt) != 0) return 0;
+    if (g_p.hud_ready) return 1;
     size_t bytes = (size_t)ORBITALS_HUD_W * (size_t)ORBITALS_HUD_H * 4u;
     VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
     if (vkCreateBuffer(g_vk.dev, &bci, NULL, &g_p.hud_stage) != VK_SUCCESS) { VKRED("HUD stage buffer failed"); return 0; }
@@ -430,10 +467,25 @@ static int ensure_hud_resources(void) {
             1,
         )
         text = text.replace(
-            "VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NFR};\n"
+            "VkPipelineLayoutCreateInfo pl = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &g_p.dsl, 1, &pcr};\n"
+            "    vkCreatePipelineLayout(g_vk.dev, &pl, NULL, &g_p.pl);\n"
+            "    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NFR};\n"
             "    VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, NFR, 1, &ps};",
-            "VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NFR + 1};\n"
-            "    VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, NFR + 1, 1, &ps};",
+            "VkDescriptorSetLayout dsls_[2] = {g_p.dsl, g_p.dsl};\n"
+            "    VkPipelineLayoutCreateInfo pl = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 2, dsls_, 1, &pcr};\n"
+            "    vkCreatePipelineLayout(g_vk.dev, &pl, NULL, &g_p.pl);\n"
+            "    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NFR + 2};\n"
+            "    VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, NFR + 2, 1, &ps};",
+            1,
+        )
+        text = text.replace(
+            "    if (vk_once_end(cb)) return -1;",
+            "    if (vk_once_end(cb)) return -1;\n"
+            "    { VkDescriptorSetAllocateInfo dda_ = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_p.dp, 1, &g_p.dsl};\n"
+            "      vkAllocateDescriptorSets(g_vk.dev, &dda_, &g_p.dummy_ds);\n"
+            "      VkDescriptorImageInfo ddi_ = {g_p.samp, g_p.dummy_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};\n"
+            "      VkWriteDescriptorSet dw_ = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_p.dummy_ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ddi_, NULL, NULL};\n"
+            "      vkUpdateDescriptorSets(g_vk.dev, 1, &dw_, 0, NULL); }",
             1,
         )
         text = text.replace(
@@ -495,31 +547,28 @@ static int ensure_hud_resources(void) {
             "    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, g_p.ext}, 1, 0, 1, &ca, NULL, NULL};\n"
             "    vkCmdBeginRendering(f->cb, &ri);\n"
             "    vkCmdBindPipeline(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pipe);\n"
-            "    if (fg_res_ > 0) {\n"
-            "        VkViewport fvp_ = {0, 0, W, H, 0, 1}; VkRect2D fsc_ = {{0, 0}, g_p.ext};\n"
-            "        float fpc_[12] = {0, 0, 1, 1, 0.0f, 0, W, H, 0, W, H, 0};\n"
-            "        VkDescriptorSet show_ds_ = (fg_res_ == 2) ? fg_mid_ds_ : fg_curr_ds_;\n"
-            "        vkCmdSetViewport(f->cb, 0, 1, &fvp_); vkCmdSetScissor(f->cb, 0, 1, &fsc_);\n"
-            "        vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &show_ds_, 0, NULL);\n"
-            "        vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof fpc_, fpc_);\n"
-            "    } else {\n"
-            "        vkCmdSetViewport(f->cb, 0, 1, &vp); vkCmdSetScissor(f->cb, 0, 1, &sc);\n"
-            "        vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &f->ds, 0, NULL);\n"
-            "        vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);\n"
+            "    {\n"
+            "        VkDescriptorSet hds_ = hud_on_ ? g_p.hud_ds : g_p.dummy_ds;\n"
+            "        if (hud_on_) {\n"
+            "            static int hud_dr_log_ = 0;\n"
+            "            if (!hud_dr_log_ && atomic_load(&g_p.count) >= 120) { hud_dr_log_ = 1; VKLOG(\"present: HUD single-pass composite active f=%llu fg=%d\", (unsigned long long)atomic_load(&g_p.count), fg_res_); }\n"
+            "        }\n"
+            "        if (fg_res_ > 0) {\n"
+            "            VkViewport fvp_ = {0, 0, W, H, 0, 1}; VkRect2D fsc_ = {{0, 0}, g_p.ext};\n"
+            "            float fpc_[12] = {0, 0, 1, 1, 0.0f, 0, W, H, 0, W, H, hud_on_ ? 1.0f : 0.0f};\n"
+            "            VkDescriptorSet sets_[2] = { (fg_res_ == 2) ? fg_mid_ds_ : fg_curr_ds_, hds_ };\n"
+            "            vkCmdSetViewport(f->cb, 0, 1, &fvp_); vkCmdSetScissor(f->cb, 0, 1, &fsc_);\n"
+            "            vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 2, sets_, 0, NULL);\n"
+            "            vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof fpc_, fpc_);\n"
+            "        } else {\n"
+            "            pc[9] = W; pc[10] = H; pc[11] = hud_on_ ? 1.0f : 0.0f;\n"
+            "            VkDescriptorSet sets_[2] = { f->ds, hds_ };\n"
+            "            vkCmdSetViewport(f->cb, 0, 1, &vp); vkCmdSetScissor(f->cb, 0, 1, &sc);\n"
+            "            vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 2, sets_, 0, NULL);\n"
+            "            vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);\n"
+            "        }\n"
             "    }\n"
             "    vkCmdDraw(f->cb, 3, 1, 0, 0);\n"
-            "    if (hud_on_) {\n"
-            "        static int hud_dr_log_ = 0;\n"
-            "        if (!hud_dr_log_ && atomic_load(&g_p.count) >= 120) { hud_dr_log_ = 1; VKLOG(\"present: HUD draw active f=%llu fg=%d\", (unsigned long long)atomic_load(&g_p.count), fg_res_); }\n"
-            "        VkViewport hvp_ = {0, 0, W, H, 0, 1};\n"
-            "        VkRect2D hsc_ = {{0, 0}, g_p.ext};\n"
-            "        float hpc_[12] = {0, 0, 1, 1, 0, 0, (float)ORBITALS_HUD_W, (float)ORBITALS_HUD_H, 0, W, H, 0};\n"
-            "        vkCmdBindPipeline(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.hud_pipe);\n"
-            "        vkCmdSetViewport(f->cb, 0, 1, &hvp_); vkCmdSetScissor(f->cb, 0, 1, &hsc_);\n"
-            "        vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &g_p.hud_ds, 0, NULL);\n"
-            "        vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof hpc_, hpc_);\n"
-            "        vkCmdDraw(f->cb, 3, 1, 0, 0);\n"
-            "    }\n"
             "    vkCmdEndRendering(f->cb);",
             1,
         )
@@ -552,21 +601,14 @@ static int ensure_hud_resources(void) {
             "                                          VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, {{{0, 0, 0, 1}}}};\n"
             "        VkRenderingInfo ri2_ = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, g_p.ext}, 1, 0, 1, &ca2_, NULL, NULL};\n"
             "        VkViewport fvp2_ = {0, 0, W, H, 0, 1}; VkRect2D fsc2_ = {{0, 0}, g_p.ext};\n"
-            "        float fpc2_[12] = {0, 0, 1, 1, 0.0f, 0, W, H, 0, W, H, 0};\n"
+            "        float fpc2_[12] = {0, 0, 1, 1, 0.0f, 0, W, H, 0, W, H, hud_on_ ? 1.0f : 0.0f};\n"
+            "        VkDescriptorSet sets2_[2] = { fg_curr_ds_, hud_on_ ? g_p.hud_ds : g_p.dummy_ds };\n"
             "        vkCmdBeginRendering(f2_->cb, &ri2_);\n"
             "        vkCmdBindPipeline(f2_->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pipe);\n"
             "        vkCmdSetViewport(f2_->cb, 0, 1, &fvp2_); vkCmdSetScissor(f2_->cb, 0, 1, &fsc2_);\n"
-            "        vkCmdBindDescriptorSets(f2_->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &fg_curr_ds_, 0, NULL);\n"
+            "        vkCmdBindDescriptorSets(f2_->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 2, sets2_, 0, NULL);\n"
             "        vkCmdPushConstants(f2_->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof fpc2_, fpc2_);\n"
             "        vkCmdDraw(f2_->cb, 3, 1, 0, 0);\n"
-            "        if (hud_on_) {\n"
-            "            float hpc2_[12] = {0, 0, 1, 1, 0, 0, (float)ORBITALS_HUD_W, (float)ORBITALS_HUD_H, 0, W, H, 0};\n"
-            "            vkCmdBindPipeline(f2_->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.hud_pipe);\n"
-            "            vkCmdSetViewport(f2_->cb, 0, 1, &fvp2_); vkCmdSetScissor(f2_->cb, 0, 1, &fsc2_);\n"
-            "            vkCmdBindDescriptorSets(f2_->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &g_p.hud_ds, 0, NULL);\n"
-            "            vkCmdPushConstants(f2_->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof hpc2_, hpc2_);\n"
-            "            vkCmdDraw(f2_->cb, 3, 1, 0, 0);\n"
-            "        }\n"
             "        vkCmdEndRendering(f2_->cb);\n"
             "        vk_image_barrier(f2_->cb, img2_->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,\n"
             "                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, 0);\n"
@@ -731,7 +773,7 @@ def build_nvn(upstream: Path, out_dir: Path, sdk_root: Path, jobs: int) -> Path:
         sources.append(f)
 
     t0 = time.time()
-    hdr_mtime = compat_headers_mtime()
+    hdr_mtime = max(compat_headers_mtime(), (out_dir / "present_frag.h").stat().st_mtime)
 
     def _compile_one(src: Path) -> tuple[Path, str | None]:
         rel_id = src.name if src.parent in (PS5_DIR, staged_dir) else src.relative_to(nvn_dir).as_posix().replace("/", "_")

@@ -365,8 +365,12 @@ int orbitals_fg_record(VkCommandBuffer cb, VkDescriptorSet src_ds,
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_fg.copy_pipe);
     vkCmdSetViewport(cb, 0, 1, vp);
     vkCmdSetScissor(cb, 0, 1, sc);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_fg.present_pl, 0, 1, &src_ds, 0, NULL);
-    vkCmdPushConstants(cb, g_fg.present_pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float) * 12, pc);
+    VkDescriptorSet sets2[2] = {src_ds, src_ds};
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_fg.present_pl, 0, 2, sets2, 0, NULL);
+    float copy_pc[12];
+    memcpy(copy_pc, pc, sizeof copy_pc);
+    copy_pc[11] = 0.0f; /* never bake HUD into FrameGen history */
+    vkCmdPushConstants(cb, g_fg.present_pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof copy_pc, copy_pc);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
 
