@@ -51,13 +51,15 @@ def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool() -> None:
     assert 'q->waiting>=9600u' in build_rt
     assert '0.992' in build_rt
     assert "if(target>1.015) target=1.015; if(target<.78) target=.78;" in build_rt
-    # Starvation-free PS5 priority hierarchy (Wwise 635, GameThread+Render 685, workers 700, bg 735)
-    assert "ps5_nx_prio_(int p, int is_main)" in build_rt
+    # Starvation-free PS5 5-tier priority hierarchy (Wwise 635, Render/prio42 680, Main/prio43 690, workers 700, bg 735)
+    assert "ps5_nx_prio_(int p)" in build_rt
     assert "if(p < 40) return 635;" in build_rt
-    assert "if(is_main || p <= 42) return 685;" in build_rt
+    assert "if(p <= 42) return 680;" in build_rt
+    assert "if(p <= 43) return 690;" in build_rt
     assert "if(p <= 44) return 700;" in build_rt
     assert "return 735;" in build_rt
     assert "scePthreadSetprio(pthread_self(), 635)" in build_rt
+    assert "q->count < q->reserve ? 0.992 : 1.0" in build_rt
     # Lock-free RomFS pread + NOPEN 256
     assert "#define NOPEN 256" in build_rt
     assert "pread(fd,d,n,(off_t)(off-f->off))" in build_rt

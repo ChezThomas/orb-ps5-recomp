@@ -73,7 +73,7 @@ def write_orbitals_ini(out_path: Path, *, resolution: str = "720", ue_fps: int =
         "lsfg=0\n"
         "audio_slowdown=0\n"
         "resolution=1\n"
-        "game_dynamic_resolution=1\n"
+        "game_dynamic_resolution=0\n"
         "log=0\n"
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
