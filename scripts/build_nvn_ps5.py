@@ -167,7 +167,7 @@ def compat_headers_mtime() -> float:
 def stage_patched_nvn_file(src: Path, staged_dir: Path) -> Path:
     """Apply minimal PS5 FreeBSD/DMEM/16K-page overrides into build/nvn_ps5/staged/ without touching upstream."""
     name = src.name
-    if name not in ("hle_nvn.c", "vk_dev.c", "vk_mem.c", "nxs_rt.c", "vk_shader.c", "vk_pipe.c", "vk_present.c", "vk_replay.c"):
+    if name not in ("hle_nvn.c", "vk_dev.c", "vk_mem.c", "vk_tex.c", "nxs_rt.c", "vk_shader.c", "vk_pipe.c", "vk_present.c", "vk_replay.c"):
         return src
 
     text = src.read_text(encoding="utf-8")
@@ -499,6 +499,15 @@ def stage_patched_nvn_file(src: Path, staged_dir: Path) -> Path:
             text = text.replace("ReleaseSRWLockShared(&g_lk)", "pthread_rwlock_unlock(&g_lk)")
             text = text.replace("AcquireSRWLockExclusive(&g_lk)", "pthread_rwlock_wrlock(&g_lk)")
             text = text.replace("ReleaseSRWLockExclusive(&g_lk)", "pthread_rwlock_unlock(&g_lk)")
+    elif name == "vk_tex.c":
+        # Use real pthread_rwlock_t for vk_tex.c:g_lk (never paired with a CV) so readers never block each other
+        tex_glk_anchor = "static SRWLOCK g_lk = SRWLOCK_INIT;"
+        assert tex_glk_anchor in text, "vk_tex.c g_lk anchor missing"
+        text = text.replace(tex_glk_anchor, "static pthread_rwlock_t g_lk = PTHREAD_RWLOCK_INITIALIZER;", 1)
+        text = text.replace("AcquireSRWLockShared(&g_lk)", "pthread_rwlock_rdlock(&g_lk)")
+        text = text.replace("ReleaseSRWLockShared(&g_lk)", "pthread_rwlock_unlock(&g_lk)")
+        text = text.replace("AcquireSRWLockExclusive(&g_lk)", "pthread_rwlock_wrlock(&g_lk)")
+        text = text.replace("ReleaseSRWLockExclusive(&g_lk)", "pthread_rwlock_unlock(&g_lk)")
     elif name == "nxs_rt.c":
         # 1) Fix mkdirs() skipping first 3 chars (Windows "C:\") on POSIX "/data/..." paths
         text = text.replace("for (wchar_t *p = w + 3; *p; p++)", "for (wchar_t *p = w + 1; *p; p++)", 1)
