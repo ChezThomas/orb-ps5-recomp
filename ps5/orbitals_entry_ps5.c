@@ -52,7 +52,8 @@ int main(int argc, char **argv) {
     setenv("NXRT_VK_UMA_ZERO_COPY", "1", 0);    /* Golden Rule 2.2: PS5 RADV NAVI21 zero-copy UMA host-pointer pools */
     setenv("NXRT_VK_DEFER", "0", 0);            /* free 1 Zen 2 core for UE5 + avoid 64MB deferred ring copy */
     setenv("NXRT_VK_COMPLETION_WAKE", "1", 0);  /* wake completion thread immediately (avoid Sleep(1) poll) */
-    setenv("NXRT_VK_PUSH_DESC", "0", 0);        /* pooled sets enable set_reuse for FS+CS (A/B vs 5) */
+    setenv("NXRT_VK_PUSH_DESC", "0", 0);        /* pooled sets enable set_reuse for FS+CS (faster on RADV NAVI21 than push desc) */
+    setenv("NXRT_VK_SEEN_BITS", "15", 0);       /* 32K-entry vkm_use range table (eliminates 4.8k/frame hash collisions) */
     setenv("NXRT_VK_CB_RELEASE", "0", 0);       /* reuse RADV command pool BOs instead of freeing 450x/s */
     setenv("NXRT_VK_SPLIT_MS", "16", 0);        /* reduce mid-frame splits on fast 2.4ms PS5 GPU */
     setenv("NXRT_VK_BATCH", "8", 0);            /* batch more submissions per vkQueueSubmit2 (fewer flushes) */
