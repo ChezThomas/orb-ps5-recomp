@@ -35,6 +35,14 @@ def test_entry_sets_device_wb_and_256mb_staging() -> None:
     assert 'setenv("NXRT_VK_SLOW_MS", "250", 0);' in entry_c
     assert 'setenv("NXRT_VK_PHASES", "0", 0);' in entry_c
     assert 'setenv("NXRT_VK_UMA_ZERO_COPY", "1", 0);' in entry_c
+    assert 'mkdir(ORBITALS_PS5_DATA_ROOT "/radv-shader-cache", 0777);' in entry_c
+    assert 'setenv("HOME", ORBITALS_PS5_DATA_ROOT, 0);' in entry_c
+    assert 'setenv("XDG_DATA_HOME", ORBITALS_PS5_DATA_ROOT, 0);' in entry_c
+    assert 'setenv("RADV_DEBUG", "nongg", 0);' in entry_c
+    assert 'setenv("RADV_PS5_SYNC_CS", "1", 0);' in entry_c
+    assert 'setenv("RADV_PS5_LATE_ALLOC", "off", 0);' in entry_c
+    assert 'setenv("MESA_SHADER_CACHE_DIR", ORBITALS_PS5_DATA_ROOT "/radv-shader-cache", 0);' in entry_c
+    assert 'setenv("MESA_SHADER_CACHE_MAX_SIZE", "2G", 0);' in entry_c
 
 
 def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool() -> None:
