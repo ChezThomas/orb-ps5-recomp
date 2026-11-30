@@ -159,6 +159,7 @@ def test_orbitals_hud_and_backend_hook_present() -> None:
     assert "orbitals_hud_update_pad" in back_c
     assert "orbitals_hud_frag_spv" in build_nvn
     assert "orbitals_hud_note_gpu_ms" in build_nvn
+    assert "samp_get_m_info" in build_nvn
     assert "compose_hud" in build_nvn
     assert "dummy_ds" in build_nvn
     assert "sets2_[2]" in build_nvn
