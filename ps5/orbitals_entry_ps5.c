@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
     setenv("NXRT_VK_SEEN_BITS", "15", 0);       /* 32K-entry vkm_use range table (eliminates 4.8k/frame hash collisions) */
     setenv("NXRT_VK_CB_RELEASE", "0", 0);       /* reuse RADV command pool BOs instead of freeing 450x/s */
     setenv("NXRT_VK_SPLIT_MS", "16", 0);        /* reduce mid-frame splits on fast 2.4ms PS5 GPU */
-    setenv("NXRT_VK_BATCH", "8", 0);            /* batch more submissions per vkQueueSubmit2 (fewer flushes) */
+    setenv("NXRT_VK_BATCH", "2", 0);            /* flush GPU batches every 2 submissions so GPU overlaps translation (cuts SyncWait) */
     setenv("SWR_SYNC_TARGET_FENCE", "1", 0);    /* wake SyncWait on target fence instead of draining queue */
     setenv("SWR_PACE", "0", 0);                 /* avoid CPU spin-sleep in swr_present_pace (prevents Wwise underruns) */
     setenv("NXRT_VK_SLOW_MS", "250", 0);        /* avoid synchronous UFS fflush spam on every 50 ms frame */

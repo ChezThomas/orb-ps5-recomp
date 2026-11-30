@@ -31,7 +31,7 @@ def test_entry_sets_device_wb_and_256mb_staging() -> None:
     assert 'setenv("NXRT_VK_SEEN_BITS", "15", 0);' in entry_c
     assert 'setenv("NXRT_VK_CB_RELEASE", "0", 0);' in entry_c
     assert 'setenv("NXRT_VK_SPLIT_MS", "16", 0);' in entry_c
-    assert 'setenv("NXRT_VK_BATCH", "8", 0);' in entry_c
+    assert 'setenv("NXRT_VK_BATCH", "2", 0);' in entry_c
     assert 'setenv("SWR_SYNC_TARGET_FENCE", "1", 0);' in entry_c
     assert 'setenv("SWR_PRESENT_INTERVAL"' not in entry_c
     assert 'setenv("SWR_PACE", "0", 0);' in entry_c
