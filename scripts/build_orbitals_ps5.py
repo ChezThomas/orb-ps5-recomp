@@ -379,18 +379,37 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "  if(p <= 44) return 700;\n"
         "  return 735;\n"
         "}\n"
+        "static inline u64 ps5_wwise_entry_(const KThread* t){\n"
+        "  if(!t) return 0;\n"
+        "  if(t->entry >= 0x469D0000ULL && t->entry < 0x46B60000ULL) return t->entry;\n"
+        "  u64 arg = t->arg;\n"
+        "  if(guest_span_readable(arg + 80, 16, 8)){\n"
+        "    u64 sb = gr64(arg + 80), ss = gr64(arg + 88);\n"
+        "    if(ss >= 64 && sb + ss > sb && guest_span_readable(sb + ss - 32, 8, 8)){\n"
+        "      u64 fn = gr64(sb + ss - 32);\n"
+        "      if(fn >= 0x469D0000ULL && fn < 0x46B60000ULL) return fn;\n"
+        "    }\n"
+        "  }\n"
+        "  return 0;\n"
+        "}\n"
+        "static inline int ps5_thread_prio_(const KThread* t){\n"
+        "  return ps5_wwise_entry_(t) ? 640 : ps5_nx_prio_(t ? t->prio : 44);\n"
+        "}\n"
         + kern_c
     )
     kern_c = kern_c.replace(
         "  swr_fpcr_apply(c);",
-        "  (void)scePthreadSetprio(pthread_self(), ps5_nx_prio_(t->prio));\n  swr_fpcr_apply(c);",
+        "  { u64 wf_ = ps5_wwise_entry_(t); int pr_ = wf_ ? 640 : ps5_nx_prio_(t->prio);\n"
+        "    (void)scePthreadSetprio(pthread_self(), pr_);\n"
+        '    if(wf_) LOG("[ps5-prio] promoted Wwise engine thread tid=%llu fn=0x%llx -> prio 640\\n", (unsigned long long)t->id, (unsigned long long)wf_); }\n'
+        "  swr_fpcr_apply(c);",
         1,
     )
     svc0d_anchor = "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; x[0]=0; return; }"
     assert svc0d_anchor in kern_c, "kernel.c SVC 0x0D anchor missing"
     kern_c = kern_c.replace(
         svc0d_anchor,
-        "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; void* hp=__atomic_load_n(&n->host,__ATOMIC_ACQUIRE); if(hp) (void)scePthreadSetprio(*(pthread_t*)hp, ps5_nx_prio_(n->prio)); x[0]=0; return; }",
+        "  case 0x0D: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; } n->prio=(int)(u32)x[1]; void* hp=__atomic_load_n(&n->host,__ATOMIC_ACQUIRE); if(hp) (void)scePthreadSetprio(*(pthread_t*)hp, ps5_thread_prio_(n)); x[0]=0; return; }",
         1,
     )
     # Keep ONLY the single Wwise guest audio thread waiting on "sysmix stream data" at PS5 prio 635
