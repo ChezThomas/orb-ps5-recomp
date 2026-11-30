@@ -34,12 +34,9 @@ int main(int argc, char **argv) {
         setenv("ORBITALS_PS5_SAVE_DIR", user_save, 1);
     }
 
-    /* Base-PS5 (Oberon) RADV stability & persistent Mesa disk shader cache defaults */
+    /* Persistent Mesa/RADV disk shader cache defaults (do NOT force RADV_DEBUG=nongg: stalls UE5 GS on PS5 NAVI21) */
     setenv("HOME", ORBITALS_PS5_DATA_ROOT, 0);
     setenv("XDG_DATA_HOME", ORBITALS_PS5_DATA_ROOT, 0);
-    setenv("RADV_DEBUG", "nongg", 0);           /* avoid GFX10.1 vs GFX10.3 NGG GPU hangs on base PS5 */
-    setenv("RADV_PS5_SYNC_CS", "1", 0);         /* Grapnel RADV CS submission stability */
-    setenv("RADV_PS5_LATE_ALLOC", "off", 0);    /* Grapnel RADV disable late parameter cache alloc */
     setenv("MESA_SHADER_CACHE_DIR", ORBITALS_PS5_DATA_ROOT "/radv-shader-cache", 0);
     setenv("MESA_SHADER_CACHE_MAX_SIZE", "2G", 0);
 
