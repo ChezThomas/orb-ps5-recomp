@@ -48,6 +48,8 @@ def test_entry_sets_device_wb_and_256mb_staging() -> None:
     assert "__builtin_ia32_rdtsc()" in host_c
     assert 'getenv("ORBITALS_PS5_TSC")' in host_c
     assert "c->QuadPart = (LONGLONG)plat_now_ns();" in win_h
+    build_rt = (ROOT / "scripts" / "build_orbitals_ps5.py").read_text(encoding="utf-8")
+    assert "u64 plat_ns(void){ return (u64)plat_now_ns(); }" in build_rt
 
 
 def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool() -> None:

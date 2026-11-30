@@ -139,6 +139,13 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "u8* plat_vm_reserve(u64 size){ return (u8*)orbitals_vm_reserve_any(size); }",
         1,
     )
+    plat_ns_anchor = "u64 plat_ns(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return (u64)ts.tv_sec*1000000000ull+ts.tv_nsec; }"
+    assert plat_ns_anchor in plat_c, "plat.c plat_ns anchor missing"
+    plat_c = plat_c.replace(
+        plat_ns_anchor,
+        "extern uint64_t plat_now_ns(void);\nu64 plat_ns(void){ return (u64)plat_now_ns(); }",
+        1,
+    )
     plat_c = plat_c.replace(
         "void plat_vm_readonly(u8* p, u64 size){ mprotect(p,size,PROT_READ); }\n"
         "int plat_vm_commit(u8* p, u64 size){ return mprotect(p,size,PROT_READ|PROT_WRITE); }",
