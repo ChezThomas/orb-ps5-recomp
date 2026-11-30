@@ -43,6 +43,11 @@ def test_entry_sets_device_wb_and_256mb_staging() -> None:
     assert 'setenv("RADV_DEBUG"' not in entry_c
     assert 'setenv("MESA_SHADER_CACHE_DIR", ORBITALS_PS5_DATA_ROOT "/radv-shader-cache", 0);' in entry_c
     assert 'setenv("MESA_SHADER_CACHE_MAX_SIZE", "2G", 0);' in entry_c
+    host_c = (ROOT / "ps5" / "orbitals_nvn_host_ps5.c").read_text(encoding="utf-8")
+    win_h = (ROOT / "ps5" / "nvn_compat" / "windows.h").read_text(encoding="utf-8")
+    assert "__builtin_ia32_rdtsc()" in host_c
+    assert 'getenv("ORBITALS_PS5_TSC")' in host_c
+    assert "c->QuadPart = (LONGLONG)plat_now_ns();" in win_h
 
 
 def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool() -> None:

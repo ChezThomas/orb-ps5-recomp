@@ -157,17 +157,14 @@ static inline LONG InterlockedExchangeAdd(volatile LONG *p, LONG v) { return __a
 #define MemoryBarrier() __atomic_thread_fence(__ATOMIC_SEQ_CST)
 
 /* ---- Time ---- */
+extern uint64_t plat_now_ns(void);
 static inline BOOL QueryPerformanceFrequency(LARGE_INTEGER *f) { f->QuadPart = 1000000000LL; return TRUE; }
 static inline BOOL QueryPerformanceCounter(LARGE_INTEGER *c) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    c->QuadPart = (LONGLONG)t.tv_sec * 1000000000LL + t.tv_nsec;
+    c->QuadPart = (LONGLONG)plat_now_ns();
     return TRUE;
 }
 static inline ULONGLONG GetTickCount64(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (ULONGLONG)t.tv_sec * 1000ULL + (ULONGLONG)(t.tv_nsec / 1000000L);
+    return (ULONGLONG)(plat_now_ns() / 1000000ULL);
 }
 static inline DWORD GetTickCount(void) { return (DWORD)GetTickCount64(); }
 static inline void GetSystemTimePreciseAsFileTime(FILETIME *f) {

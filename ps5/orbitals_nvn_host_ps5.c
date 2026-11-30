@@ -9,9 +9,11 @@
 #include "orbitals_plat_ps5.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <sched.h>
 #include <setjmp.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -157,10 +159,93 @@ void dm_gfx_shot_at(const char *path) {
     if (dm_gfx_ctl.shot_at) dm_gfx_ctl.shot_at(path);
 }
 
-uint64_t plat_now_ns(void) {
+static inline uint64_t ps5_monotonic_raw_ns(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec;
+}
+
+typedef struct {
+    uint64_t before;
+    uint64_t after;
+    uint64_t ns;
+} Ps5TscPair;
+
+static Ps5TscPair ps5_tsc_sample_pair(void) {
+    Ps5TscPair best = {0, 0, 0};
+    for (int i = 0; i < 8; i++) {
+        uint64_t a = __builtin_ia32_rdtsc();
+        uint64_t n = ps5_monotonic_raw_ns();
+        uint64_t b = __builtin_ia32_rdtsc();
+        if (i == 0 || (b - a) < (best.after - best.before)) {
+            best.before = a;
+            best.after = b;
+            best.ns = n;
+        }
+    }
+    return best;
+}
+
+static Ps5TscPair g_tsc_start;
+static _Atomic int g_tsc_state = 0; /* 0=calibrating, 1=active, -1=disabled/fallback */
+static uint64_t g_tsc_ns0 = 0;
+static uint64_t g_tsc_base = 0;
+static uint64_t g_tsc_mult = 0; /* ns = g_tsc_ns0 + ((tsc - g_tsc_base) * g_tsc_mult) >> 32 */
+static pthread_mutex_t g_tsc_mu = PTHREAD_MUTEX_INITIALIZER;
+
+__attribute__((constructor(103))) static void ps5_tsc_clock_init(void) {
+    const char *e = getenv("ORBITALS_PS5_TSC");
+    if (e && *e == '0') {
+        atomic_store_explicit(&g_tsc_state, -1, memory_order_release);
+        return;
+    }
+    g_tsc_start = ps5_tsc_sample_pair();
+}
+
+static void ps5_tsc_calibrate_locked(void) {
+    if (atomic_load_explicit(&g_tsc_state, memory_order_relaxed) != 0) return;
+    const char *e = getenv("ORBITALS_PS5_TSC");
+    if (e && *e == '0') {
+        atomic_store_explicit(&g_tsc_state, -1, memory_order_release);
+        return;
+    }
+    Ps5TscPair end = ps5_tsc_sample_pair();
+    uint64_t ma = g_tsc_start.before + ((g_tsc_start.after - g_tsc_start.before) >> 1);
+    uint64_t mb = end.before + ((end.after - end.before) >> 1);
+    if (end.ns <= g_tsc_start.ns || mb <= ma) {
+        atomic_store_explicit(&g_tsc_state, -1, memory_order_release);
+        return;
+    }
+    uint64_t dns = end.ns - g_tsc_start.ns;
+    double hz = (double)(mb - ma) * 1e9 / (double)dns;
+    if (hz < 1e8 || hz > 1e10) {
+        atomic_store_explicit(&g_tsc_state, -1, memory_order_release);
+        return;
+    }
+    Ps5TscPair anchor = ps5_tsc_sample_pair();
+    g_tsc_ns0 = anchor.ns;
+    g_tsc_base = anchor.before;
+    g_tsc_mult = (uint64_t)(((unsigned __int128)1000000000ULL << 32) / (uint64_t)(hz + 0.5));
+    atomic_store_explicit(&g_tsc_state, 1, memory_order_release);
+    char msg[160];
+    snprintf(msg, sizeof msg, "[orbitals-ps5] calibrated TSC clock: %.6f GHz over %.0f ms\n",
+             hz / 1e9, (double)dns / 1e6);
+    orbitals_ps5_klog(msg);
+}
+
+uint64_t plat_now_ns(void) {
+    int st = atomic_load_explicit(&g_tsc_state, memory_order_acquire);
+    if (__builtin_expect(st == 1, 1)) {
+        int64_t d = (int64_t)(__builtin_ia32_rdtsc() - g_tsc_base);
+        return g_tsc_ns0 + (uint64_t)(((unsigned __int128)(uint64_t)(d > 0 ? d : 0) * g_tsc_mult) >> 32);
+    }
+    uint64_t n = ps5_monotonic_raw_ns();
+    if (st == 0 && g_tsc_start.ns != 0 && n > g_tsc_start.ns && (n - g_tsc_start.ns) >= 250000000ULL) {
+        pthread_mutex_lock(&g_tsc_mu);
+        ps5_tsc_calibrate_locked();
+        pthread_mutex_unlock(&g_tsc_mu);
+    }
+    return n;
 }
 uint64_t plat_realtime_ns(void) {
     struct timespec t;
