@@ -57,8 +57,6 @@ int main(int argc, char **argv) {
     setenv("NXRT_VK_SPLIT_MS", "16", 0);        /* reduce mid-frame splits on fast 2.4ms PS5 GPU */
     setenv("NXRT_VK_BATCH", "8", 0);            /* batch more submissions per vkQueueSubmit2 (fewer flushes) */
     setenv("SWR_SYNC_TARGET_FENCE", "1", 0);    /* wake SyncWait on target fence instead of draining queue */
-    setenv("SWR_PRESENT_INTERVAL", "1", 0);     /* avoid 2-tex software 33.3->50.0ms (20 FPS) quantization in hle_nvn.c */
-    setenv("SWR_PACE", "0", 0);                 /* let hardware 60Hz FIFO + 2x FrameGen pace cleanly without spin-sleep */
     setenv("NXRT_VK_SLOW_MS", "250", 0);        /* avoid synchronous UFS fflush spam on every 50 ms frame */
     setenv("NXRT_VK_RT_UNBIND_KEEP", "1", 0);   /* avoid redundant RADV render pass ends */
     setenv("NXRT_VK_PHASES", "0", 0);           /* opt-in profiling (disabled by default to save CPU) */
