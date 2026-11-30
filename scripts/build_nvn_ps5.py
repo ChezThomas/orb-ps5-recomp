@@ -597,8 +597,45 @@ static int nxs_pack_load(ent *e) {
             1,
         )
     elif name == "vk_shader.c":
-        # Normalize path separator in raw fopen("%s\\%s.spv")
+        # 1) Normalize path separator in raw fopen("%s\\%s.spv")
         text = text.replace('"%s\\\\%s.spv"', '"%s/%s.spv"')
+        # 2) Promote per-draw moving UBO bindings to UNIFORM_BUFFER_DYNAMIC (up to device limit)
+        # so vk_replay.c's descriptor cache can reuse sets across draws with varying UBO offsets.
+        dyn_anchor = (
+            "        s->push = want && g_vk.max_push_desc && vkCmdPushDescriptorSetKHR && total <= g_vk.max_push_desc;\n"
+            "        if (want && !s->push) { static int said; if (said++ < 8) VKLOG(\"shader %s: %u descriptors (limit %u): its set stays pooled\", s->key, total, g_vk.max_push_desc); }\n"
+            "    }\n"
+            "    VkDescriptorSetLayoutCreateInfo dci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, s->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0, (uint32_t)s->nb, lb};"
+        )
+        assert dyn_anchor in text, "vk_shader.c dyn_anchor missing"
+        text = text.replace(
+            dyn_anchor,
+            "        s->push = want && g_vk.max_push_desc && vkCmdPushDescriptorSetKHR && total <= g_vk.max_push_desc;\n"
+            "        if (want && !s->push) { static int said; if (said++ < 8) VKLOG(\"shader %s: %u descriptors (limit %u): its set stays pooled\", s->key, total, g_vk.max_push_desc); }\n"
+            "    }\n"
+            "    {   static int ubo_dyn = -1; if (ubo_dyn < 0) ubo_dyn = vkc_int(\"ubo_dyn\", 1);\n"
+            "        if (ubo_dyn && !s->push && (s->stage == VKS_VS || s->stage == VKS_FS || s->stage == VKS_CS)) {\n"
+            "            uint32_t max_dyn = g_vk.props.limits.maxDescriptorSetUniformBuffersDynamic;\n"
+            "            uint32_t cap = s->stage == VKS_CS ? max_dyn : max_dyn / 2;\n"
+            "            if (cap > 16) cap = 16;\n"
+            "            uint32_t used_dyn = 0;\n"
+            "            for (int i = 0; i < s->nb && used_dyn < cap; i++) {\n"
+            "                vks_bind *b = &s->b[i];\n"
+            "                if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->count == 1 && b->kind == VKB_CBUF && b->reg != DMSH_PUSH_BANK - 3) {\n"
+            "                    b->type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; lb[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; used_dyn++;\n"
+            "                }\n"
+            "            }\n"
+            "            for (int i = 0; i < s->nb && used_dyn < cap; i++) {\n"
+            "                vks_bind *b = &s->b[i];\n"
+            "                if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b->count == 1 && ((b->kind == VKB_CBUF && b->reg == DMSH_PUSH_BANK - 3) || b->kind == VKB_DRV)) {\n"
+            "                    b->type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; lb[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; used_dyn++;\n"
+            "                }\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    VkDescriptorSetLayoutCreateInfo dci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, s->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0, (uint32_t)s->nb, lb};",
+            1,
+        )
     elif name == "vk_pipe.c":
         # Handle both '/' and '\\' when constructing pipeline manifest path
         text = text.replace(
@@ -675,6 +712,449 @@ static int nxs_pack_load(ent *e) {
             "static VkSampler samp_get_m(int sid) {\n"
             "    int c_; VkSampler nc_; return samp_get_m_info(sid, &c_, &nc_);\n"
             "}",
+            1,
+        )
+        # 3) Dynamic UBOs + persistent descriptor set cache (target ~60% reuse measured by SETSTATS)
+        dpool_anchor = 'VkDescriptorPoolSize ps[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16384}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8192}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048},'
+        assert dpool_anchor in text, "vk_replay.c dpool_anchor missing"
+        text = text.replace(
+            dpool_anchor,
+            'VkDescriptorPoolSize ps[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16384}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8192}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 8192}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048},',
+            1,
+        )
+        lset_anchor = (
+            "static struct { const vks_shader *sh; const void *rs; uint64_t ver, seq; LONG regen; uint32_t pgen, binst; VkDescriptorSet ds; } g_lset[6];\n"
+            "static int set_reusable(const vks_shader *sh) {"
+        )
+        assert lset_anchor in text, "vk_replay.c g_lset anchor missing"
+        dc_helpers = (
+            "static struct { const vks_shader *sh; const void *rs; uint64_t ver, seq; LONG regen; uint32_t pgen, binst; VkDescriptorSet ds; uint8_t ndyn; uint32_t dyn_offs[16]; } g_lset[6];\n"
+            "enum { DC_BUCKETS = 2048, DC_WAYS = 2, DC_POOL_SETS = 32768, MAX_DC_TEX = 16, MAX_DC_BIND = 32 };\n"
+            "typedef struct { uint64_t h1; const vks_shader *sh; VkDescriptorSet ds; LONG regen; uint32_t sub; } dc_ent;\n"
+            "typedef struct { uint8_t ntex; int32_t tids[MAX_DC_TEX]; } dc_tid_ent;\n"
+            "typedef struct { const vks_shader *sh; uint8_t eligible, ndyn, dyn_idx[16]; } sh_meta_t;\n"
+            "static sh_meta_t g_shmeta[1024];\n"
+            "static dc_ent g_dcache[DC_BUCKETS * DC_WAYS] __attribute__((aligned(64)));\n"
+            "static dc_tid_ent g_dc_tids[DC_BUCKETS * DC_WAYS];\n"
+            "static uint8_t g_dc_rr[DC_BUCKETS];\n"
+            "static struct { int32_t tid; uint32_t sub; LONG regen; } g_dc_tex_sub[4096];\n"
+            "static rdpool *g_dc_pool, *g_dc_free_pools;\n"
+            "static int g_dc_free_n; static uint32_t g_dc_used, g_dc_pgen; static volatile int g_dc_shutting_down;\n"
+            "static int dc_on(void) { static int v = -1; if (v < 0) v = vkc_int(\"dcache\", 1); return v; }\n"
+            "static inline uint64_t dc_mix1(uint64_t h, uint64_t v) { return (h ^ v) * 0x9E3779B97F4A7C15ull; }\n"
+            "static void dc_pool_retire_cb(void *arg) {\n"
+            "    rdpool *p = (rdpool *)arg; if (!p) return;\n"
+            "    AcquireSRWLockExclusive(&g_free_lk);\n"
+            "    if (g_dc_shutting_down || !g_vk.dev || g_dc_free_n >= 4) {\n"
+            "        ReleaseSRWLockExclusive(&g_free_lk);\n"
+            "        if (g_vk.dev && p->pool) vkDestroyDescriptorPool(g_vk.dev, p->pool, NULL);\n"
+            "        free(p); return;\n"
+            "    }\n"
+            "    p->next = g_dc_free_pools; g_dc_free_pools = p; g_dc_free_n++;\n"
+            "    ReleaseSRWLockExclusive(&g_free_lk);\n"
+            "}\n"
+            "static void dc_reset_pool(uint32_t pgen) {\n"
+            "    if (g_dc_pool) { vk_retire(dc_pool_retire_cb, g_dc_pool); g_dc_pool = NULL; }\n"
+            "    memset(g_dcache, 0, sizeof g_dcache); g_dc_used = 0; g_dc_pgen = pgen;\n"
+            "    AcquireSRWLockExclusive(&g_free_lk);\n"
+            "    rdpool *p = g_dc_free_pools; if (p) { g_dc_free_pools = p->next; g_dc_free_n--; }\n"
+            "    ReleaseSRWLockExclusive(&g_free_lk);\n"
+            "    if (p) { vkResetDescriptorPool(g_vk.dev, p->pool, 0); g_dc_pool = p; return; }\n"
+            "    p = calloc(1, sizeof *p); if (!p) return;\n"
+            "    VkDescriptorPoolSize ps[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 98304}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 98304},\n"
+            "        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 32768}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16384},\n"
+            "        {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 4096}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4096}, {VK_DESCRIPTOR_TYPE_SAMPLER, 4096}};\n"
+            "    VkDescriptorPoolCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, DC_POOL_SETS, sizeof ps / sizeof *ps, ps};\n"
+            "    if (vkCreateDescriptorPool(g_vk.dev, &ci, NULL, &p->pool) != VK_SUCCESS) { free(p); return; }\n"
+            "    g_dc_pool = p;\n"
+            "}\n"
+            "static VkDescriptorSet dc_dset_alloc(VkDescriptorSetLayout l, uint32_t pgen, int *in_dc) {\n"
+            "    VkDescriptorSet s = VK_NULL_HANDLE;\n"
+            "    for (int attempt = 0; attempt < 2; attempt++) {\n"
+            "        if (!g_dc_pool || g_dc_used >= DC_POOL_SETS || attempt > 0) dc_reset_pool(pgen);\n"
+            "        if (!g_dc_pool) break;\n"
+            "        VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_dc_pool->pool, 1, &l};\n"
+            "        if (vkAllocateDescriptorSets(g_vk.dev, &ai, &s) == VK_SUCCESS) { g_st.desc_sets++; g_dc_used++; *in_dc = 1; return s; }\n"
+            "    }\n"
+            "    *in_dc = 0; return dset_alloc(l);\n"
+            "}\n"
+            "static const sh_meta_t *sh_meta_get(const vks_shader *sh) {\n"
+            "    uint32_t h = (uint32_t)(((uintptr_t)sh * 0x9E3779B97F4A7C15ull) >> 54);\n"
+            "    sh_meta_t *m = &g_shmeta[h];\n"
+            "    if (m->sh == sh) return m;\n"
+            "    sh_meta_t tmp; memset(&tmp, 0, sizeof tmp); tmp.sh = sh;\n"
+            "    int ok = !sh->push && sh->nb > 0 && sh->nb <= MAX_DC_BIND, ntex = 0;\n"
+            "    for (int i = 0; i < sh->nb; i++) {\n"
+            "        const vks_bind *b = &sh->b[i];\n"
+            "        if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC && tmp.ndyn < 16) tmp.dyn_idx[tmp.ndyn++] = (uint8_t)i;\n"
+            "        if (b->count != 1 || b->rw || b->kind == VKB_UNKNOWN ||\n"
+            "            b->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || b->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER ||\n"
+            "            ((b->kind == VKB_DRV || (b->kind == VKB_CBUF && b->reg == DMSH_PUSH_BANK - 3)) && b->type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)) ok = 0;\n"
+            "        if (b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || b->type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) ntex++;\n"
+            "    }\n"
+            "    for (int i = 1; i < (int)tmp.ndyn; i++) {\n"
+            "        uint8_t k_ = tmp.dyn_idx[i]; int j = i - 1;\n"
+            "        while (j >= 0 && sh->b[tmp.dyn_idx[j]].binding > sh->b[k_].binding) { tmp.dyn_idx[j + 1] = tmp.dyn_idx[j]; j--; }\n"
+            "        tmp.dyn_idx[j + 1] = k_;\n"
+            "    }\n"
+            "    tmp.eligible = (uint8_t)(ok && ntex <= MAX_DC_TEX);\n"
+            "    *m = tmp; return m;\n"
+            "}\n"
+            "static int set_reusable(const vks_shader *sh) {"
+        )
+        text = text.replace(lset_anchor, dc_helpers, 1)
+
+        ws_hdr_anchor = (
+            "static VkDescriptorSet write_set_(const vks_shader *sh, int st, int *swrites);"
+        )
+        assert ws_hdr_anchor in text, "vk_replay.c write_set_ decl missing"
+        text = text.replace(
+            ws_hdr_anchor,
+            "static VkDescriptorSet write_set_(const vks_shader *sh, const sh_meta_t *meta, int st, int *swrites, uint32_t *dyn_offs);",
+            1,
+        )
+
+        ws_fn_anchor = (
+            "static VkDescriptorSet write_set(const vks_shader *sh, int st, int *swrites) {\n"
+            "    if (g_ss_on < 0) g_ss_on = vkc_int(\"setstats\", 0);\n"
+            "    if (g_ss_on && st >= 0 && st < 6) set_stats(sh, st);\n"
+            "    PH0();\n"
+            "    static int on = -1; if (on < 0) on = vkc_int(\"set_reuse\", 1);\n"
+            "    uint64_t seq = vks_take_seq(); LONG regen = g_vkt_reg_gen; uint32_t pgen = vkm_pool_gen(), binst = sh->drv_read[0] && st != 5 ? g_draw_binst : 0;\n"
+            "    if (sh->push) { VkDescriptorSet r = write_set_(sh, st, swrites); PH1(PH_WSET); return r; }   // a push set is written into the command buffer each draw\n"
+            "    if (on && st >= 0 && st < 6 && g_vk.has.checkpoints < 2 && !g_dl_on && set_reusable(sh)) {\n"
+            "        if (g_lset[st].ds && g_lset[st].sh == sh && g_lset[st].rs == S && g_lset[st].ver == g_bver[st] && g_lset[st].seq == seq && g_lset[st].regen == regen && g_lset[st].pgen == pgen && g_lset[st].binst == binst) {\n"
+            "            g_n_set_reused++; PH1(PH_WSET); return g_lset[st].ds; }\n"
+            "        VkDescriptorSet r = write_set_(sh, st, swrites);\n"
+            "        g_lset[st].sh = sh; g_lset[st].rs = S; g_lset[st].ver = g_bver[st]; g_lset[st].seq = seq; g_lset[st].regen = regen; g_lset[st].pgen = pgen; g_lset[st].binst = binst; g_lset[st].ds = r;\n"
+            "        PH1(PH_WSET); return r;\n"
+            "    }\n"
+            "    VkDescriptorSet r = write_set_(sh, st, swrites); PH1(PH_WSET); return r;\n"
+            "}"
+        )
+        assert ws_fn_anchor in text, "vk_replay.c write_set fn anchor missing"
+        ws_fn_repl = (
+            "static VkDescriptorSet write_set_dc(const vks_shader *sh, const sh_meta_t *meta, int st, uint32_t *dyn_offs);\n"
+            "static VkDescriptorSet write_set(const vks_shader *sh, int st, int *swrites, uint32_t *dyn_offs, uint32_t *out_ndyn) {\n"
+            "    if (g_ss_on < 0) g_ss_on = vkc_int(\"setstats\", 0);\n"
+            "    if (g_ss_on && st >= 0 && st < 6) set_stats(sh, st);\n"
+            "    PH0();\n"
+            "    const sh_meta_t *meta = sh_meta_get(sh);\n"
+            "    *out_ndyn = meta->ndyn;\n"
+            "    static int on = -1; if (on < 0) on = vkc_int(\"set_reuse\", 1);\n"
+            "    uint64_t seq = vks_take_seq(); LONG regen = g_vkt_reg_gen; uint32_t pgen = vkm_pool_gen(), binst = sh->drv_read[0] && st != 5 ? g_draw_binst : 0;\n"
+            "    if (sh->push) { VkDescriptorSet r = write_set_(sh, meta, st, swrites, dyn_offs); PH1(PH_WSET); return r; }\n"
+            "    if (on && st >= 0 && st < 6 && g_vk.has.checkpoints < 2 && !g_dl_on && set_reusable(sh)) {\n"
+            "        if (g_lset[st].ds && g_lset[st].sh == sh && g_lset[st].rs == S && g_lset[st].ver == g_bver[st] && g_lset[st].seq == seq && g_lset[st].regen == regen && g_lset[st].pgen == pgen && g_lset[st].binst == binst) {\n"
+            "            if (meta->ndyn) memcpy(dyn_offs, g_lset[st].dyn_offs, meta->ndyn * sizeof(uint32_t));\n"
+            "            g_n_set_reused++; PH1(PH_WSET); return g_lset[st].ds; }\n"
+            "        VkDescriptorSet r = (meta->eligible && dc_on() && !g_pd && !g_td_on && !ubstat_on()) ? write_set_dc(sh, meta, st, dyn_offs) : write_set_(sh, meta, st, swrites, dyn_offs);\n"
+            "        g_lset[st].sh = sh; g_lset[st].rs = S; g_lset[st].ver = g_bver[st]; g_lset[st].seq = seq; g_lset[st].regen = regen; g_lset[st].pgen = pgen; g_lset[st].binst = binst; g_lset[st].ds = r;\n"
+            "        g_lset[st].ndyn = meta->ndyn; if (meta->ndyn) memcpy(g_lset[st].dyn_offs, dyn_offs, meta->ndyn * sizeof(uint32_t));\n"
+            "        PH1(PH_WSET); return r;\n"
+            "    }\n"
+            "    VkDescriptorSet r = (meta->eligible && dc_on() && !g_pd && !g_dl_on && !g_td_on && !ubstat_on() && g_vk.has.checkpoints < 2) ? write_set_dc(sh, meta, st, dyn_offs) : write_set_(sh, meta, st, swrites, dyn_offs);\n"
+            "    PH1(PH_WSET); return r;\n"
+            "}"
+        )
+        text = text.replace(ws_fn_anchor, ws_fn_repl, 1)
+
+        ws_impl_anchor = (
+            "static VkDescriptorSet write_set_(const vks_shader *sh, int st, int *swrites) {\n"
+            "    PH0(); VkDescriptorSet ds = sh->push ? PUSHED : dset_alloc(sh->dsl); PH1(PH_WS_ALLOC);"
+        )
+        assert ws_impl_anchor in text, "vk_replay.c write_set_ impl anchor missing"
+        ws_impl_repl = (
+            "static __attribute__((noinline)) VkDescriptorSet write_set_dc_miss(\n"
+            "        const vks_shader *sh, uint32_t bkt, uint64_t h1, uint32_t pgen, LONG regen,\n"
+            "        const VkDescriptorBufferInfo *bi_tmp, const VkBufferView *bv_tmp,\n"
+            "        const int *tex_tid, const int *tex_sid, const int *tex_bi, uint8_t ntex) {\n"
+            "    int in_dc = 0; VkDescriptorSet ds = dc_dset_alloc(sh->dsl, pgen, &in_dc);\n"
+            "    if (!ds) return VK_NULL_HANDLE;\n"
+            "    g_cur_sh = sh; g_cur_sh_pub = sh;\n"
+            "    VkWriteDescriptorSet w[MAX_DC_BIND]; VkDescriptorImageInfo ii[MAX_DC_TEX]; uint8_t tex_map[MAX_DC_BIND];\n"
+            "    int nw = 0;\n"
+            "    for (int t = 0; t < (int)ntex; t++) tex_map[tex_bi[t]] = (uint8_t)t;\n"
+            "    for (int i = 0; i < sh->nb; i++) {\n"
+            "        const vks_bind *b = &sh->b[i];\n"
+            "        VkWriteDescriptorSet *x = &w[nw];\n"
+            "        *x = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ds, b->binding, 0, 1, b->type, NULL, NULL, NULL};\n"
+            "        switch (b->type) {\n"
+            "        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC: case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:\n"
+            "            x->pBufferInfo = &bi_tmp[i]; nw++; break;\n"
+            "        case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: {\n"
+            "            int t = tex_map[i]; int tid = tex_tid[t], sid = tex_sid[t];\n"
+            "            VkDescriptorImageInfo *o = &ii[t]; *o = (VkDescriptorImageInfo){R0.samp, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};\n"
+            "            if (b->kind == VKB_TEX || b->kind == VKB_TEX_UBO) {\n"
+            "                vkt_image *im = NULL; o->imageView = tex_view_m(tid, b, &o->imageLayout, &im);\n"
+            "                int cmp_ = 0; VkSampler nocmp_s_ = VK_NULL_HANDLE; o->sampler = samp_get_m_info(sid, &cmp_, &nocmp_s_);\n"
+            "                if (!o->imageView) o->imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;\n"
+            "                if (tid > 0 && o->imageView) { uint32_t sl = (uint32_t)tid & 4095u; g_dc_tex_sub[sl].tid = tid; g_dc_tex_sub[sl].sub = g_memo_sub; g_dc_tex_sub[sl].regen = regen; }\n"
+            "                if ((b->dref || b->plain) && o->imageView) {\n"
+            "                    int dview = im ? (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0 : 1;\n"
+            "                    const char *why = b->dref && !dview ? \"a depth comparison on a colour image\" : b->dref && !cmp_ ? \"a depth comparison with a sampler that does not compare\" :\n"
+            "                                      b->plain && cmp_ ? \"a sample without comparison through a comparing sampler\" : NULL;\n"
+            "                    if (why) {\n"
+            "                        int nocmp = 0;\n"
+            "                        if (b->plain && !b->dref && cmp_ && vkc_int(\"plain_nocmp\", 1) && nocmp_s_) { o->sampler = nocmp_s_; nocmp = 1; g_st.plain_nocmp++; }\n"
+            "                        static uint64_t seen[512]; static int nseen; uint64_t sk = 1469598103934665603ull;\n"
+            "                        for (const char *c = sh->key; *c; c++) sk = (sk ^ (uint8_t)*c) * 1099511628211ull;\n"
+            "                        sk = (sk ^ b->binding) * 1099511628211ull; sk = (sk ^ (uintptr_t)why) * 1099511628211ull;\n"
+            "                        int fresh = 1; for (int k = 0; k < nseen; k++) if (seen[k] == sk) { fresh = 0; break; }\n"
+            "                        if (fresh && nseen < 512) { seen[nseen++] = sk;\n"
+            "                            VKLOG(\"descriptor mismatch: shader %s binding %u (%s%s): %s; texture ID %d ser%llu %s %ux%u, sampler ID %d%s\", sh->key, b->binding, b->dref ? \"compare\" : \"\", b->dref && b->plain ? \" and plain\" : b->plain ? \"plain\" : \"\",\n"
+            "                                  why, tid, im ? (unsigned long long)im->serial : 0ull, im ? im->fi->name : \"(depth view)\", im ? im->w : 0, im ? im->h : 0, sid, nocmp ? \" (bound without comparison)\" : \"\"); }\n"
+            "                    }\n"
+            "                }\n"
+            "            }\n"
+            "            x->pImageInfo = o; nw++; break;\n"
+            "        }\n"
+            "        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: x->pTexelBufferView = &bv_tmp[i]; nw++; break;\n"
+            "        default: break;\n"
+            "        }\n"
+            "    }\n"
+            "    if (nw) vkUpdateDescriptorSets(g_vk.dev, (uint32_t)nw, w, 0, NULL);\n"
+            "    if (in_dc && __atomic_load_n(&g_vkt_reg_gen, __ATOMIC_ACQUIRE) == regen && g_dc_pgen == pgen) {\n"
+            "        dc_ent *base = &g_dcache[bkt * DC_WAYS];\n"
+            "        int slot = !base[0].ds ? 0 : !base[1].ds ? 1 : (g_dc_rr[bkt] ^= 1);\n"
+            "        dc_ent *e = &base[slot]; e->h1 = h1; e->sh = sh; e->ds = ds; e->regen = regen; e->sub = g_memo_sub;\n"
+            "        uint32_t gi = bkt * DC_WAYS + (uint32_t)slot;\n"
+            "        g_dc_tids[gi].ntex = ntex;\n"
+            "        if (ntex) memcpy(g_dc_tids[gi].tids, tex_tid, (size_t)ntex * sizeof(int32_t));\n"
+            "    }\n"
+            "    return ds;\n"
+            "}\n"
+            "static VkDescriptorSet write_set_dc(const vks_shader *sh, const sh_meta_t *meta, int st, uint32_t *dyn_offs) {\n"
+            "    uint32_t b_dyn_off[MAX_DC_BIND]; VkDescriptorBufferInfo bi_tmp[MAX_DC_BIND]; VkBufferView bv_tmp[MAX_DC_BIND];\n"
+            "    int tex_tid[MAX_DC_TEX], tex_sid[MAX_DC_TEX], tex_bi[MAX_DC_TEX]; uint8_t ntex = 0;\n"
+            "    uint64_t h1 = dc_mix1(1469598103934665603ull, (uint64_t)(uintptr_t)sh);\n"
+            "    LONG regen = __atomic_load_n(&g_vkt_reg_gen, __ATOMIC_ACQUIRE);\n"
+            "    static int vsnt = -1; if (vsnt < 0) { const char *e = getenv(\"NXRT_VK_VS_NOTEX\"); vsnt = e && *e == '1'; }\n"
+            "    for (int i = 0; i < sh->nb; i++) {\n"
+            "        const vks_bind *b = &sh->b[i];\n"
+            "        switch (b->type) {\n"
+            "        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC: {\n"
+            "            VkDescriptorBufferInfo o = {R0.zero, 0, ZERO_SIZE};\n"
+            "            if (b->kind == VKB_SUPPORT) o = (VkDescriptorBufferInfo){R0.support, 0, SUPPORT_SIZE};\n"
+            "            else if (b->kind == VKB_CBUF && b->reg == DMSH_PUSH_BANK - 3) {\n"
+            "                VkBuffer ab; VkDeviceSize ao; uint8_t *d = arena(DMSH_PUSH_SIZE, g_vk.props.limits.minUniformBufferOffsetAlignment, &ab, &ao);\n"
+            "                if (d) { memcpy(d, S->push[st == 5], DMSH_PUSH_SIZE); o = (VkDescriptorBufferInfo){ab, ao, DMSH_PUSH_SIZE}; }\n"
+            "            } else if (b->kind == VKB_CBUF && b->reg >= 0 && b->reg < 16) {\n"
+            "                o = ubo_info(&S->ubo[st][b->reg]);\n"
+            "                if (g_nubk && o.buffer != R0.zero) { int k = -1, c = ubk_cover(S->ubo[st][b->reg].addr, o.range, &k);\n"
+            "                    if (c > 0) { VkBuffer ab; VkDeviceSize ao; uint8_t *ad = arena(o.range, g_vk.props.limits.minUniformBufferOffsetAlignment, &ab, &ao);\n"
+            "                        if (ad) { uint64_t a0 = S->ubo[st][b->reg].addr; memcpy(ad, g_ubk[k].data + (a0 - g_ubk[k].d), (size_t)o.range);\n"
+            "                            for (int j = k + 1; j < g_nubk; j++) { uint64_t lo = g_ubk[j].d > a0 ? g_ubk[j].d : a0, hi = g_ubk[j].d + g_ubk[j].n < a0 + o.range ? g_ubk[j].d + g_ubk[j].n : a0 + o.range;\n"
+            "                                if (lo < hi) memcpy(ad + (lo - a0), g_ubk[j].data + (lo - g_ubk[j].d), (size_t)(hi - lo)); }\n"
+            "                            o = (VkDescriptorBufferInfo){ab, ao, o.range}; g_ubk_copies++; } }\n"
+            "                    else if (c < 0) RED_ONCE(130, \"ub_keep: a uniform range partly updated reached a draw with the pass open (the draw reads the pool as before the update)\"); }\n"
+            "            } else if (b->kind == VKB_C1) { if (sh->c1buf) o = (VkDescriptorBufferInfo){sh->c1buf, sh->c1off, (sh->c1_len + 15) & ~15u}; }\n"
+            "            else if (b->kind == VKB_DRV && (b->bank == 0 || b->bank == 2) && sh->drv_read[b->bank]) {\n"
+            "                VkBuffer ab; VkDeviceSize ao; uint8_t *d = arena(DMSH_DRV_SIZE, g_vk.props.limits.minUniformBufferOffsetAlignment, &ab, &ao);\n"
+            "                if (d) { drv_fill(d, sh, st, b->bank); o = (VkDescriptorBufferInfo){ab, ao, DMSH_DRV_SIZE}; }\n"
+            "            }\n"
+            "            if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) { b_dyn_off[i] = (uint32_t)o.offset; o.offset = 0; }\n"
+            "            bi_tmp[i] = o;\n"
+            "            h1 = dc_mix1(h1, (uint64_t)(uintptr_t)o.buffer ^ ((uint64_t)o.range << 17) ^ ((uint64_t)o.offset << 3));\n"
+            "            break;\n"
+            "        }\n"
+            "        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {\n"
+            "            VkDescriptorBufferInfo o = {R0.sink, 0, ZERO_SIZE};\n"
+            "            const p_bind_buf *u = b->kind == VKB_SBUF && b->reg >= 0 && b->reg < 16 ? &S->ssbo[st][b->reg] : NULL;\n"
+            "            if (b->kind == VKB_UBOP && b->reg >= 0 && b->reg < 16) u = &S->ubo[st][b->reg];\n"
+            "            p_bind_buf ptr_;\n"
+            "            if (b->kind == VKB_SBUF_UBO && b->reg >= 0 && b->reg < 16 && S->ubo[st][b->reg].addr && (uint64_t)b->c0_off + 12 <= S->ubo[st][b->reg].size) {\n"
+            "                uint32_t w_[3]; uint64_t at = S->ubo[st][b->reg].addr + b->c0_off;\n"
+            "                if (ubk_read_u32(at, &w_[0]) && ubk_read_u32(at + 4, &w_[1]) && ubk_read_u32(at + 8, &w_[2])) { memset(&ptr_, 0, sizeof ptr_); ptr_.addr = (uint64_t)w_[1] << 32 | w_[0]; ptr_.size = w_[2]; u = &ptr_; }\n"
+            "            }\n"
+            "            VkBuffer bb; VkDeviceSize oo;\n"
+            "            if (u && u->addr && u->size && vkm_use(u->addr, u->size, &bb, &oo)) {\n"
+            "                VkDeviceSize al = g_vk.props.limits.minStorageBufferOffsetAlignment, need = (u->size + 255) & ~(VkDeviceSize)255;\n"
+            "                if (oo % al && st == 5 && R0.bounce && u->size <= BOUNCE_MAX && g_nbnc < 16) {\n"
+            "                    if (g_bnc_next + need > BOUNCE_SIZE) g_bnc_next = 0;\n"
+            "                    VkDeviceSize bo = g_bnc_next; g_bnc_next += need < al ? al : need;\n"
+            "                    VkCommandBuffer cb = vks_cb(); VkBufferCopy c = {oo, bo, u->size}; barrier_all(cb);\n"
+            "                    vkCmdCopyBuffer(cb, bb, R0.bounce, 1, &c);\n"
+            "                    o = (VkDescriptorBufferInfo){R0.bounce, bo, u->size};\n"
+            "                    RED_ONCE(45, \"a storage buffer at an address Vulkan cannot bind (%#llx, %#llx bytes, read only; shader %s binding %u): bound through a copy (later ones are not logged)\", (unsigned long long)u->addr, (unsigned long long)u->size, sh->key, b->binding);\n"
+            "                } else if (oo % al) RED_ONCE(44, \"a storage buffer at an address Vulkan cannot bind (%#llx, %#llx bytes, read only; shader %s binding %u): not bound\", (unsigned long long)u->addr, (unsigned long long)u->size, sh->key, b->binding);\n"
+            "                else o = (VkDescriptorBufferInfo){bb, oo, u->size};\n"
+            "            }\n"
+            "            bi_tmp[i] = o;\n"
+            "            h1 = dc_mix1(h1, (uint64_t)(uintptr_t)o.buffer ^ o.offset ^ (o.range << 19));\n"
+            "            break;\n"
+            "        }\n"
+            "        case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: {\n"
+            "            int tid = 0, sid = 0;\n"
+            "            if (b->kind == VKB_TEX || b->kind == VKB_TEX_UBO) {\n"
+            "                uint64_t h = b->kind == VKB_TEX_UBO ? ubo_handle_word(st, b->reg, b->ubo_off) : tex_slot_h(st, (unsigned)b->reg);\n"
+            "                tid = (int)(h & 0xfffff); sid = (int)((h >> 20) & 0xfff);\n"
+            "                if (b->samp_kind == VKB_SAMP_SLOT) sid = b->samp_reg >= 0 && b->samp_reg < 128 ? (int)((S->samp[st][b->samp_reg] >> 20) & 0xfff) : 0;\n"
+            "                else if (b->samp_kind == VKB_SAMP_ID) sid = b->samp_reg;\n"
+            "                else if (b->samp_kind == VKB_SAMP_UBO) {\n"
+            "                    uint32_t sw = ubo_handle_word(st, b->samp_reg, b->samp_off);\n"
+            "                    sid = (int)((sw >> 20) & 0xfff);\n"
+            "                    if (b->kind == VKB_TEX_UBO && !tid && (h >> 20) && !sid && sw) { tid = (int)sw; sid = (int)(h >> 20); }\n"
+            "                }\n"
+            "                if (vsnt && st == 0) tid = 0;\n"
+            "            }\n"
+            "            tex_tid[ntex] = tid; tex_sid[ntex] = sid; tex_bi[ntex] = i; ntex++;\n"
+            "            h1 = dc_mix1(h1, ((uint64_t)(uint32_t)tid << 20) | ((uint32_t)sid & 0xfffu));\n"
+            "            break;\n"
+            "        }\n"
+            "        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: {\n"
+            "            uint64_t h = b->kind == VKB_TEX_UBO ? ubo_handle_word(st, b->reg, b->ubo_off) : b->kind == VKB_TBUF ? tex_slot_h(st, (unsigned)b->reg) : b->kind == VKB_IMG && b->reg >= 0 && b->reg < 32 ? S->img[st][b->reg] : 0;\n"
+            "            bv_tmp[i] = tbuf_view((int)(h & 0xfffff), b->ct, 0);\n"
+            "            h1 = dc_mix1(h1, (uint64_t)(uintptr_t)bv_tmp[i]);\n"
+            "            break;\n"
+            "        }\n"
+            "        default: break;\n"
+            "        }\n"
+            "    }\n"
+            "    for (int k = 0; k < (int)meta->ndyn; k++) dyn_offs[k] = b_dyn_off[meta->dyn_idx[k]];\n"
+            "    uint32_t pgen = vkm_pool_gen();\n"
+            "    if (g_dc_pgen != pgen || g_dc_used >= DC_POOL_SETS - 16) dc_reset_pool(pgen);\n"
+            "    uint32_t bkt = (uint32_t)(h1 ^ (h1 >> 21)) & (DC_BUCKETS - 1);\n"
+            "    dc_ent *base = &g_dcache[bkt * DC_WAYS];\n"
+            "    for (int w = 0; w < DC_WAYS; w++) {\n"
+            "        dc_ent *e = &base[w];\n"
+            "        if (e->ds && e->h1 == h1 && e->sh == sh && e->regen == regen) {\n"
+            "            if (e->sub != g_memo_sub) {\n"
+            "                const dc_tid_ent *te = &g_dc_tids[bkt * DC_WAYS + (uint32_t)w];\n"
+            "                for (int k = 0; k < (int)te->ntex; k++) {\n"
+            "                    int tid = te->tids[k]; if (tid <= 0) continue;\n"
+            "                    uint32_t sl = (uint32_t)tid & 4095u;\n"
+            "                    if (g_dc_tex_sub[sl].tid == tid && g_dc_tex_sub[sl].sub == g_memo_sub && g_dc_tex_sub[sl].regen == regen) continue;\n"
+            "                    vkt_reg r; if (vkt_reg_copy(tid, &r) && !r.gone && r.t.d.target != NVN_TEXTURE_TARGET_BUFFER) { vkt_image *im = vkt_resolve(&r.t); if (im) td_note(im); }\n"
+            "                    g_dc_tex_sub[sl].tid = tid; g_dc_tex_sub[sl].sub = g_memo_sub; g_dc_tex_sub[sl].regen = regen;\n"
+            "                }\n"
+            "                if (__atomic_load_n(&g_vkt_reg_gen, __ATOMIC_ACQUIRE) != regen) { e->ds = VK_NULL_HANDLE; break; }\n"
+            "                e->sub = g_memo_sub;\n"
+            "            }\n"
+            "            g_n_set_reused++; return e->ds;\n"
+            "        }\n"
+            "    }\n"
+            "    regen = __atomic_load_n(&g_vkt_reg_gen, __ATOMIC_ACQUIRE);\n"
+            "    return write_set_dc_miss(sh, bkt, h1, pgen, regen, bi_tmp, bv_tmp, tex_tid, tex_sid, tex_bi, ntex);\n"
+            "}\n"
+            "static VkDescriptorSet write_set_(const vks_shader *sh, const sh_meta_t *meta, int st, int *swrites, uint32_t *dyn_offs) {\n"
+            "    uint32_t b_dyn_off[MAXB] = {0};\n"
+            "    PH0(); VkDescriptorSet ds = sh->push ? PUSHED : dset_alloc(sh->dsl); PH1(PH_WS_ALLOC);"
+        )
+        text = text.replace(ws_impl_anchor, ws_impl_repl, 1)
+
+        text = text.replace(
+            "int phk_ = b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ? PH_WS_UBO : b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ? PH_WS_SBUF : PH_WS_TEX;",
+            "int phk_ = (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) ? PH_WS_UBO : b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ? PH_WS_SBUF : PH_WS_TEX;",
+            1,
+        )
+        text = text.replace(
+            "        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: {",
+            "        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC: {",
+            1,
+        )
+        text = text.replace(
+            "            x->pBufferInfo = o; break; }",
+            "            if (b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) { b_dyn_off[i] = (uint32_t)o->offset; o->offset = 0; }\n            x->pBufferInfo = o; break; }",
+            1,
+        )
+        text = text.replace(
+            "    { PH0();\n      if (sh->push) { if (nw) vkCmdPushDescriptorSetKHR(g_pcb, g_pbp, g_playout, (uint32_t)sh->set, (uint32_t)nw, w); }\n      else vkUpdateDescriptorSets(g_vk.dev, (uint32_t)nw, w, 0, NULL);\n      PH1(PH_WS_UPD); }\n    return ds;",
+            "    { PH0();\n      if (sh->push) { if (nw) vkCmdPushDescriptorSetKHR(g_pcb, g_pbp, g_playout, (uint32_t)sh->set, (uint32_t)nw, w); }\n      else vkUpdateDescriptorSets(g_vk.dev, (uint32_t)nw, w, 0, NULL);\n      PH1(PH_WS_UPD); }\n    for (int k = 0; k < (int)meta->ndyn; k++) dyn_offs[k] = b_dyn_off[meta->dyn_idx[k]];\n    return ds;",
+            1,
+        )
+
+        ds_anchor = (
+            "    VkPipelineLayout set_layout; VkDescriptorSet sets[5];\n"
+            "    VkViewport vp; VkRect2D sc; uint32_t cull, front, topo, bias_en, dt, dw, dcmp, st, rd, restart, logic_en, logic, a2c, poly, dclamp;\n"
+            "    float bias[3], bcol[4]; uint32_t sopf[4], sopb[4], sm[2][3];\n"
+            "} g_ds;\n"
+            "static void ds_forget(void) { g_ds.valid = 0; g_ds.set_layout = VK_NULL_HANDLE; }"
+        )
+        assert ds_anchor in text, "vk_replay.c g_ds anchor missing"
+        text = text.replace(
+            ds_anchor,
+            "    VkPipelineLayout set_layout; VkDescriptorSet sets[5]; uint8_t set_ndyn[5]; uint32_t set_dyn[5][16];\n"
+            "    VkViewport vp; VkRect2D sc; uint32_t cull, front, topo, bias_en, dt, dw, dcmp, st, rd, restart, logic_en, logic, a2c, poly, dclamp;\n"
+            "    float bias[3], bcol[4]; uint32_t sopf[4], sopb[4], sm[2][3];\n"
+            "} g_ds;\n"
+            "static void ds_forget(void) { g_ds.valid = 0; g_ds.set_layout = VK_NULL_HANDLE; memset(g_ds.set_ndyn, 0, sizeof g_ds.set_ndyn); }",
+            1,
+        )
+
+        bind_gfx_anchor = (
+            "    if (g_ds.set_layout != layout) { g_ds.set_layout = layout; memset(g_ds.sets, 0, sizeof g_ds.sets); }\n"
+            "    for (int s = 0; s < 5; s++) if (sh[s]) {\n"
+            "        g_pcb = cb; g_playout = layout; g_pbp = VK_PIPELINE_BIND_POINT_GRAPHICS;\n"
+            "        VkDescriptorSet ds = write_set(sh[s], s, &swrites);\n"
+            "        if (!ds) { g_st.draws_skipped++; return; }\n"
+            "        uint32_t binding = (uint32_t)sh[s]->set;\n"
+            "        if (sh[s]->push) g_ds.sets[binding] = VK_NULL_HANDLE;\n"
+            "        else if (g_ds.on && g_ds.sets[binding] == ds) g_n_dup_set_binds++;\n"
+            "        else {\n"
+            "            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, binding, 1, &ds, 0, NULL);\n"
+            "            g_ds.sets[binding] = ds;\n"
+            "        }\n"
+            "    }"
+        )
+        assert bind_gfx_anchor in text, "vk_replay.c bind_gfx_anchor missing"
+        text = text.replace(
+            bind_gfx_anchor,
+            "    if (g_ds.set_layout != layout) { g_ds.set_layout = layout; memset(g_ds.sets, 0, sizeof g_ds.sets); memset(g_ds.set_ndyn, 0, sizeof g_ds.set_ndyn); }\n"
+            "    for (int s = 0; s < 5; s++) if (sh[s]) {\n"
+            "        g_pcb = cb; g_playout = layout; g_pbp = VK_PIPELINE_BIND_POINT_GRAPHICS;\n"
+            "        uint32_t dyn_offs[16], ndyn = 0;\n"
+            "        VkDescriptorSet ds = write_set(sh[s], s, &swrites, dyn_offs, &ndyn);\n"
+            "        if (!ds) { g_st.draws_skipped++; return; }\n"
+            "        uint32_t binding = (uint32_t)sh[s]->set;\n"
+            "        if (sh[s]->push) { g_ds.sets[binding] = VK_NULL_HANDLE; g_ds.set_ndyn[binding] = 0; }\n"
+            "        else if (g_ds.on && g_ds.sets[binding] == ds && g_ds.set_ndyn[binding] == ndyn && (!ndyn || memcmp(g_ds.set_dyn[binding], dyn_offs, ndyn * sizeof(uint32_t)) == 0)) g_n_dup_set_binds++;\n"
+            "        else {\n"
+            "            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, binding, 1, &ds, ndyn, ndyn ? dyn_offs : NULL);\n"
+            "            g_ds.sets[binding] = ds; g_ds.set_ndyn[binding] = (uint8_t)ndyn;\n"
+            "            if (ndyn) memcpy(g_ds.set_dyn[binding], dyn_offs, ndyn * sizeof(uint32_t));\n"
+            "        }\n"
+            "    }",
+            1,
+        )
+
+        bind_cs_anchor = (
+            "    VkDescriptorSet ds = write_set(cs, 5, &swrites);\n"
+            "    if (!ds) return;\n"
+            "    barrier_all(cb);\n"
+            "    int snap = 0;\n"
+            "    for (int i = 0; i < g_nwb; i++) snap |= vkm_wb_prepare(&g_wb[i]);   // the ranges before the shader: only the words it changes go back to guest memory\n"
+            "    // The snapshot copies read what the shader is about to write: the shader waits for them (write after read: an execution dependency is enough)\n"
+            "    if (snap) vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, 0, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0);\n"
+            "    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe); g_last_pipe = VK_NULL_HANDLE;\n"
+            "    if (!cs->push) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &ds, 0, NULL);"
+        )
+        assert bind_cs_anchor in text, "vk_replay.c bind_cs_anchor missing"
+        text = text.replace(
+            bind_cs_anchor,
+            "    uint32_t cs_dyn[16], cs_ndyn = 0;\n"
+            "    VkDescriptorSet ds = write_set(cs, 5, &swrites, cs_dyn, &cs_ndyn);\n"
+            "    if (!ds) return;\n"
+            "    barrier_all(cb);\n"
+            "    int snap = 0;\n"
+            "    for (int i = 0; i < g_nwb; i++) snap |= vkm_wb_prepare(&g_wb[i]);   // the ranges before the shader: only the words it changes go back to guest memory\n"
+            "    // The snapshot copies read what the shader is about to write: the shader waits for them (write after read: an execution dependency is enough)\n"
+            "    if (snap) vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, 0, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0);\n"
+            "    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe); g_last_pipe = VK_NULL_HANDLE;\n"
+            "    if (!cs->push) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &ds, cs_ndyn, cs_ndyn ? cs_dyn : NULL);",
+            1,
+        )
+        text = text.replace(
+            "    if (dwatch) { dispatch_watch(cb, cs, 0); barrier_all(cb); vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe); if (!cs->push) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &ds, 0, NULL); }",
+            "    if (dwatch) { dispatch_watch(cb, cs, 0); barrier_all(cb); vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe); if (!cs->push) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &ds, cs_ndyn, cs_ndyn ? cs_dyn : NULL); }",
+            1,
+        )
+        text = text.replace(
+            "    while (g_free_pools) { rdpool *p = g_free_pools; g_free_pools = p->next; vkDestroyDescriptorPool(g_vk.dev, p->pool, NULL); free(p); }",
+            "    g_dc_shutting_down = 1;\n"
+            "    if (g_dc_pool) { vkDestroyDescriptorPool(g_vk.dev, g_dc_pool->pool, NULL); free(g_dc_pool); g_dc_pool = NULL; }\n"
+            "    while (g_dc_free_pools) { rdpool *p = g_dc_free_pools; g_dc_free_pools = p->next; vkDestroyDescriptorPool(g_vk.dev, p->pool, NULL); free(p); }\n"
+            "    while (g_free_pools) { rdpool *p = g_free_pools; g_free_pools = p->next; vkDestroyDescriptorPool(g_vk.dev, p->pool, NULL); free(p); }",
             1,
         )
         ws_tex_anchor = (

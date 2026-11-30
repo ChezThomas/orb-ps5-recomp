@@ -161,6 +161,8 @@ def test_orbitals_hud_and_backend_hook_present() -> None:
     assert "orbitals_hud_frag_spv" in build_nvn
     assert "orbitals_hud_note_gpu_ms" in build_nvn
     assert "samp_get_m_info" in build_nvn
+    assert "UNIFORM_BUFFER_DYNAMIC" in build_nvn
+    assert "write_set_dc" in build_nvn
     assert 'elif name == "vk_tex.c":' in build_nvn
     assert "compose_hud" in build_nvn
     assert "dummy_ds" in build_nvn
