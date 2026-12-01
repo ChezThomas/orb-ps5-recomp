@@ -10,10 +10,17 @@
 
 ## Performance on PS5
 
-- **Native 1080p · Locked `30.00 FPS` (`60.0 FG2X` with 2× optical-flow Frame Generation)** in 1P, cutscenes, and 2P split-screen (`p50 = 33.33 ms`, GPU `~8.5 ms/frame`).
+- **Native 1080p · Locked `30.00 FPS` (`60.0 FG2X` with 2× optical-flow Frame Generation)** in 1P, cutscenes, and 2P split-screen (`p50 = 33.33 ms`, GPU `~8.5–9.5 ms/frame`).
 - **`-Os` Zen 2 I-Cache + `28,175` AOT Hints (`ps5/Orbitals.hints`):** eliminates instruction-cache stalls and interpreter fallbacks on the main Unreal Engine 5 thread.
 - **Lock-free seqlock `mem_query()`:** eliminates `libkernel` mutex contention in 2P split-screen.
 - **Zero-Copy UMA + GPU Writeback Diff + `23,134` Pre-Translated Offline Shaders:** zero runtime shader compilation stutter.
+
+### Why Locked `30 FPS` + 2× Frame Generation (`60 FG2X`) Is the Default
+
+- *Orbitals* is an Unreal Engine 5 title designed around a 30 FPS simulation rate on Switch 2.
+- Unlocking the UE5 simulation to `ue_fps=60` without Frame Generation pushes PS5's Zen 2 CPU past its single-thread budget during heavy gameplay and 2P split-screen (~50 FPS in cutscenes, ~20–35 FPS in gameplay), which can starve the Wwise audio thread and trigger audio underruns.
+- Keeping the simulation locked at **`ue_fps=30`** with native Vulkan **2× Optical-Flow Frame Generation (`ps5_framegen=1`)** leaves generous CPU headroom — delivering a rock-solid **`30.00 FPS` game rate / `60.0 FPS` HDMI output** with clean, stutter-free audio in both 1P and 2P split-screen.
+- You can still switch to `60 FPS`, `1440p`, or `4K (2160p)` anytime from the in-game **`L3 + R3` Control Deck** (saved to `/data/orbitals-ps5/Orbitals.ini`; `ue_fps` and `1440p / 2160p` apply on restart).
 
 ---
 
@@ -22,7 +29,8 @@
 | Subsystem | PS5 Implementation |
 |---|---|
 | **All-in-One `.ffpkg` (ShadowMountPlus)** | Packs the entire read-only title into a single FreeBSD UFS2 image (`PPSA99201.ffpkg`) using bundled **`tools/ufs2tool/UFS2Tool.dll`** (BSD-2-Clause). Mounted read-only at `/app0` (`eboot.bin`, `sce_module/`, `sce_sys/`, `exefs/`, `romfs/`, `ent_table.bin`, `orbitals_shaders.pack`, and default `Orbitals.ini`), while `/data/orbitals-ps5/` keeps `saves/`, `radv-shader-cache/`, `logs/`, and `Orbitals.ini` writable. **100% backward-compatible with loose-folder installs.** |
-| **Desktop Builder GUI & AppImage** | PyQt6 **PS5 Orb Builder** with a *Retro-Anime Cosmic HUD* theme and portable Linux **`PS5OrbitalsBuilder-v0.1.0-linux-x64.AppImage`** (~4 MiB). Bilingual **EN / ES** UI, startup PS5 FTP connection modal with **automatic storage detection** (Internal `/data`, M.2 NVMe `/mnt/ext1`, USB `/mnt/usb0`), live PS5 layout preview, and **save-safe** FTP deployment. |
+| **In-Game `L3 + R3` Control Deck HUD** | Toggle telemetry & live settings directly on PS5 (`L3 + R3`): **FrameGen 2×** (live), **Resolution** (`AUTO / 540p / 720p / 900p / 1080p` live; `1440p / 2160p` on restart), **Upscaler** (`Standard / Sharp CAS / FSR1 EASU`), **Sharpness**, **Target FPS** (`30 / 60`), and one-click save to `/data/orbitals-ps5/Orbitals.ini`. |
+| **Desktop Builder GUI & AppImage** | PyQt6 **PS5 Orb Builder** with a *Retro-Anime Cosmic HUD* theme, live stage progress bar, strict build/deploy button locking, and portable Linux **`PS5OrbitalsBuilder-v0.1.0-linux-x64.AppImage`** (~4 MiB). Bilingual **EN / ES** UI, startup PS5 FTP connection modal with **automatic storage detection** (Internal `/data`, M.2 NVMe `/mnt/ext1`, USB `/mnt/usb0`), live PS5 layout preview, and **save-safe** FTP deployment. |
 | **100% Self-Contained & Offline** | Bundles the minimal SwitchRecomp subset (`third_party/upstream/`), `.nup` extractor (`launcher/nup.py`), offline shader translator (`tools/nxshader/`), SHA-256 verified Kraken decoder (`kraken.cpp`), and UFS2 packager (`tools/ufs2tool/`) inside both the repo and the AppImage. **Only external dependency: `third_party/ps5-sdk`.** |
 | **Decrypted Input Only** | Accepts decrypted **`.nup`**, **`.nsp`**, or extracted `exefs/` + `romfs/` folders directly (no `.xci` or `prod.keys` required). |
 | **Auto-Sized 4K PS5 Artwork** | Automatically generates `icon0.png` (512×512), `pic0.dds` & `pic1.dds` (3840×2160 `DX10 BC7_UNORM`), and `param.json` (`PPSA99201`) from any local cover image or URL plus an optional PNG logo. |
