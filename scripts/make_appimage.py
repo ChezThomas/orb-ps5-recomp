@@ -28,7 +28,7 @@ DEFAULT_APPIMAGE_NAME = f"{APP_NAME}-v{APP_VERSION}-linux-x64.AppImage"
 DEFAULT_APPDIR = PROJECT_ROOT / "build" / "AppDir"
 DEFAULT_OUT_PATH = PROJECT_ROOT / "out" / DEFAULT_APPIMAGE_NAME
 
-FORBIDDEN_EXTENSIONS: tuple[str, ...] = (".xci", ".nsp", ".nup", ".keys", ".pack", ".spv", ".ucas", ".utoc", ".pak")
+FORBIDDEN_EXTENSIONS: tuple[str, ...] = (".xci", ".nsp", ".nup", ".keys", ".pack", ".spv", ".ucas", ".utoc", ".pak", ".ffpkg")
 FORBIDDEN_DIRS: frozenset[str] = frozenset({"romfs", "exefs"})
 FORBIDDEN_FILENAMES: frozenset[str] = frozenset(
     {"prod.keys", "title.keys", "eboot.bin", "ent_table.bin", "orbitals_shaders.pack"}
@@ -189,6 +189,10 @@ def stage_appdir(
     upstream_src = PROJECT_ROOT / "third_party" / "upstream"
     if upstream_src.is_dir():
         _copy_clean_tree(upstream_src, share_root / "third_party" / "upstream")
+
+    ufs2_src = PROJECT_ROOT / "tools" / "ufs2tool"
+    if ufs2_src.is_dir():
+        _copy_clean_tree(ufs2_src, share_root / "tools" / "ufs2tool")
 
     (share_root / "docs").mkdir(parents=True, exist_ok=True)
     shutil.copy2(PROJECT_ROOT / "docs" / "ps5_vk_caps.json", share_root / "docs" / "ps5_vk_caps.json")

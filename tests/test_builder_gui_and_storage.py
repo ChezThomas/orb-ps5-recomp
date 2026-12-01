@@ -6,9 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from builder.ffpkg import build_ffpkg, resolve_ufs2tool_dll
 from builder.ftp_deploy import (
     ProtectedSavePathError,
     _assert_writable_remote,
+    deploy_ffpkg,
     deploy_full_title,
     detect_ps5_storage,
 )
@@ -105,3 +107,59 @@ def test_gui_verify_kit_and_connected_reconnect_labels() -> None:
     assert "Reconectar" in win.btn_connect_page.text()
     win.close()
     app.processEvents()
+
+
+def test_build_and_dry_deploy_ffpkg_shadowmountplus(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    dll = resolve_ufs2tool_dll()
+    assert dll.is_file()
+    if shutil.which("dotnet") is None:
+        pytest.skip("dotnet runtime not available")
+
+    title = tmp_path / "PPSA99201"
+    (title / "sce_module").mkdir(parents=True)
+    (title / "sce_sys").mkdir(parents=True)
+    (title / "eboot.bin").write_bytes(b"ELF_DUMMY")
+    (title / "sce_module" / "libc.prx").write_bytes(b"LIBC")
+    (title / "sce_sys" / "param.json").write_text('{"titleId":"PPSA99201"}', encoding="utf-8")
+    (title / "Orbitals.ini").write_text("[Video]\nHeight=1080\n", encoding="utf-8")
+
+    game = tmp_path / "game"
+    (game / "exefs").mkdir(parents=True)
+    (game / "romfs").mkdir(parents=True)
+    (game / "exefs" / "main.npdm").write_bytes(b"META")
+    (game / "romfs" / "asset.pak").write_bytes(b"ROMFS_DATA")
+    (game / "ent_table.bin").write_bytes(b"ENT0")
+
+    sc = tmp_path / "shader_cache"
+    sc.mkdir()
+    (sc / "orbitals_shaders.pack").write_bytes(b"SHPK")
+
+    out_ffpkg = tmp_path / "out" / "PPSA99201.ffpkg"
+    res_path = build_ffpkg(
+        title,
+        game_dir=game,
+        shader_cache_dir=sc,
+        out_ffpkg=out_ffpkg,
+    )
+    assert res_path == out_ffpkg
+    assert out_ffpkg.is_file() and out_ffpkg.stat().st_size > 65536
+
+    info = subprocess.run(
+        ["dotnet", str(dll), "info", str(out_ffpkg)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "0x19540119" in info.stdout
+
+    dep = deploy_ffpkg("10.0.0.195", 2121, out_ffpkg, storage_root="/mnt/ext1", dry_run=True)
+    assert dep.uploaded == ["/mnt/ext1/homebrew/PPSA99201.ffpkg"]
+
+    tree = format_ps5_structure_tree("/mnt/ext1", "es", ffpkg=True)
+    assert "/mnt/ext1/homebrew/PPSA99201.ffpkg" in tree
+    assert "/app0" in tree
+    assert "/data/orbitals-ps5/" in tree
+

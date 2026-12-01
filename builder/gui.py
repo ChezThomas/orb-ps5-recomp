@@ -26,6 +26,7 @@ from builder.cli import (
 from builder.ftp_deploy import (
     PS5StorageTarget,
     default_storage_targets,
+    deploy_ffpkg,
     deploy_full_title,
     detect_ps5_storage,
 )
@@ -297,6 +298,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "lbl_layout": "Controller Layout",
         "lbl_game_lang": "Game Language",
         "chk_pretranslate": "Pre-translate all 23,134 shaders to Output Folder before PS5 deploy (orbitals_shaders.pack)",
+        "chk_ffpkg": "Package as All-in-One UFS2 .ffpkg for ShadowMountPlus (PPSA99201.ffpkg — Recommended)",
         # Page 2: Layout & Art
         "p2_eyebrow": "VISUAL IDENTITY & FOLDER LAYOUT",
         "p2_title": "PS5 Layout & Cover Art",
@@ -376,6 +378,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "lbl_layout": "Botones / Control",
         "lbl_game_lang": "Idioma del Juego",
         "chk_pretranslate": "Pre-traducir los 23,134 shaders en la Carpeta de Salida antes de subir al PS5 (orbitals_shaders.pack)",
+        "chk_ffpkg": "Empaquetar como .ffpkg UFS2 Todo-en-Uno para ShadowMountPlus (PPSA99201.ffpkg — Recomendado)",
         # Page 2: Layout & Art
         "p2_eyebrow": "IDENTIDAD VISUAL Y ESTRUCTURA",
         "p2_title": "Layout PS5 y Arte de Portada",
@@ -411,10 +414,62 @@ UI_STRINGS: dict[str, dict[str, str]] = {
 }
 
 
-def format_ps5_structure_tree(storage_root: str = "/data", lang: str = "es") -> str:
+def format_ps5_structure_tree(
+    storage_root: str = "/data",
+    lang: str = "es",
+    *,
+    ffpkg: bool = False,
+) -> str:
     """Render the exact PS5 folder layout tree for the selected storage mount."""
     t_root = f"{storage_root}/homebrew/{TITLE_ID}"
     d_root = f"{storage_root}/orbitals-ps5"
+    if ffpkg:
+        ffpkg_path = f"{storage_root}/homebrew/{TITLE_ID}.ffpkg"
+        if lang == "es":
+            return (
+                "========================================================================\n"
+                f"  ESTRUCTURA ALL-IN-ONE .FFPKG ({storage_root}) — {TITLE_ID}\n"
+                "========================================================================\n\n"
+                f"{ffpkg_path}   (Imagen UFS2 ShadowMountPlus -> montada como /app0)\n"
+                "  ├── eboot.bin                  (FSELF firmado -Os + 28,175 hints AOT)\n"
+                "  ├── sce_module/libc.prx\n"
+                "  ├── sce_sys/                   (param.json, icon0.png, pic0/pic1.dds)\n"
+                "  ├── Orbitals.ini               (plantilla inicial 1080p + 60 FG2X)\n"
+                "  ├── Orbitals_data/\n"
+                "  │   ├── ent_table.bin          (tabla de 3.93M entry points en DMEM)\n"
+                "  │   ├── exefs/                 (binarios desencriptados del juego)\n"
+                "  │   └── romfs/                 (recursos del juego ~9.6 GiB)\n"
+                "  └── Orbitals_nvn/cache/\n"
+                "      └── orbitals_shaders.pack  (23,134 shaders pre-traducidos)\n\n"
+                "/data/orbitals-ps5/              (datos escribibles en la PS5)\n"
+                "  ├── Orbitals.ini               (copiado desde /app0 en primer arranque)\n"
+                "  ├── Orbitals_nvn/vk/           (pipelines Vulkan / RADV)\n"
+                "  ├── radv-shader-cache/         (caché ISA persistente RADV NAVI21)\n"
+                "  ├── saves/                     [PROTEGIDO — por usuario PS5]\n"
+                "  └── logs/                      (telemetría y capturas)\n"
+            )
+        return (
+            "========================================================================\n"
+            f"  ALL-IN-ONE .FFPKG LAYOUT ({storage_root}) — {TITLE_ID}\n"
+            "========================================================================\n\n"
+            f"{ffpkg_path}   (ShadowMountPlus UFS2 image -> mounted as /app0)\n"
+            "  ├── eboot.bin                  (Signed FSELF -Os + 28,175 AOT hints)\n"
+            "  ├── sce_module/libc.prx\n"
+            "  ├── sce_sys/                   (param.json, icon0.png, pic0/pic1.dds)\n"
+            "  ├── Orbitals.ini               (default 1080p + 60 FG2X seed)\n"
+            "  ├── Orbitals_data/\n"
+            "  │   ├── ent_table.bin          (3.93M entry-point table in DMEM)\n"
+            "  │   ├── exefs/                 (decrypted game binaries)\n"
+            "  │   └── romfs/                 (game assets ~9.6 GiB)\n"
+            "  └── Orbitals_nvn/cache/\n"
+            "      └── orbitals_shaders.pack  (23,134 pre-translated shaders)\n\n"
+            "/data/orbitals-ps5/              (writable runtime data on PS5)\n"
+            "  ├── Orbitals.ini               (seeded from /app0 on first launch)\n"
+            "  ├── Orbitals_nvn/vk/           (Vulkan / RADV pipeline manifests)\n"
+            "  ├── radv-shader-cache/         (persistent RADV NAVI21 ISA cache)\n"
+            "  ├── saves/                     [PROTECTED — per-user PS5 saves]\n"
+            "  └── logs/                      (telemetry & snapshots)\n"
+        )
     if lang == "es":
         return (
             "========================================================================\n"
@@ -1005,6 +1060,10 @@ def _build_qt_classes() -> Any:
             self.chk_pretranslate = QCheckBox()
             self.chk_pretranslate.setChecked(True)
             c2l.addWidget(self.chk_pretranslate)
+            self.chk_ffpkg = QCheckBox()
+            self.chk_ffpkg.setChecked(True)
+            self.chk_ffpkg.toggled.connect(lambda _v: self._refresh_tree())
+            c2l.addWidget(self.chk_ffpkg)
             lay.addWidget(c2)
             lay.addStretch(1)
 
@@ -1254,6 +1313,7 @@ def _build_qt_classes() -> Any:
             self.lbl_layout.setText(t["lbl_layout"])
             self.lbl_game_lang.setText(t["lbl_game_lang"])
             self.chk_pretranslate.setText(t["chk_pretranslate"])
+            self.chk_ffpkg.setText(t["chk_ffpkg"])
 
             # Page 2
             self.p2_eyebrow.setText(t["p2_eyebrow"])
@@ -1312,7 +1372,13 @@ def _build_qt_classes() -> Any:
             self.log_box.appendPlainText(msg)
 
         def _refresh_tree(self) -> None:
-            self.tree_box.setPlainText(format_ps5_structure_tree(self._active_storage.root, self._lang))
+            self.tree_box.setPlainText(
+                format_ps5_structure_tree(
+                    self._active_storage.root,
+                    self._lang,
+                    ffpkg=self.chk_ffpkg.isChecked(),
+                )
+            )
 
         def _refresh_status_card(self) -> None:
             t = UI_STRINGS[self._lang]
@@ -1479,22 +1545,33 @@ def _build_qt_classes() -> Any:
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_ip"])
                 return
             title_dir, shader_dir = self._bundle_paths()
+            ffpkg_path = title_dir.parent / f"{TITLE_ID}.ffpkg"
             game_txt = self.game_edit.text().strip()
             game_dir = Path(game_txt) if game_txt and Path(game_txt).is_dir() else None
             self._set_busy(True)
-            self._log(f"[ftp] Deploying {TITLE_ID} -> {host}:{port} ({self._active_storage.root})...")
-            self._worker = TaskWorker(
-                deploy_full_title,
-                host,
-                port,
-                title_dir,
-                shader_cache_dir=shader_dir,
-                game_dir=game_dir,
-                include_shaders=True,
-                include_ini=True,
-                include_romfs=True,
-                storage_root=self._active_storage.root,
-            )
+            if self.chk_ffpkg.isChecked() and ffpkg_path.is_file():
+                self._log(f"[ftp] Deploying {ffpkg_path.name} -> {host}:{port} ({self._active_storage.root}/homebrew/)...")
+                self._worker = TaskWorker(
+                    deploy_ffpkg,
+                    host,
+                    port,
+                    ffpkg_path,
+                    storage_root=self._active_storage.root,
+                )
+            else:
+                self._log(f"[ftp] Deploying {TITLE_ID} -> {host}:{port} ({self._active_storage.root})...")
+                self._worker = TaskWorker(
+                    deploy_full_title,
+                    host,
+                    port,
+                    title_dir,
+                    shader_cache_dir=shader_dir,
+                    game_dir=game_dir,
+                    include_shaders=True,
+                    include_ini=True,
+                    include_romfs=True,
+                    storage_root=self._active_storage.root,
+                )
             self._worker.finished_ok.connect(self._on_deploy_done)
             self._worker.failed.connect(self._on_task_failed)
             self._worker.start()
@@ -1521,28 +1598,38 @@ def _build_qt_classes() -> Any:
             self._log(f"[build] Starting PS5 build -> {title_dir} (shaders={self.chk_pretranslate.isChecked()})...")
 
             def _do_build() -> Any:
+                use_ffpkg = self.chk_ffpkg.isChecked()
                 resolved_game = run_full_build(
                     game_input=Path(game_txt),
                     title_dir=title_dir,
                     shader_cache_dir=shader_dir,
                     build_shaders=self.chk_pretranslate.isChecked(),
+                    pack_ffpkg=use_ffpkg,
                     cover_image=Path(cover_txt) if cover_txt and Path(cover_txt).is_file() else None,
                     logo_image=Path(logo_txt) if logo_txt and Path(logo_txt).is_file() else None,
                     resolution=str(self.res_combo.currentData()),
                     ue_fps=30,
                 )
                 if deploy_after:
-                    deploy_full_title(
-                        self.ip_edit.text().strip(),
-                        int(self.port_spin.value()),
-                        title_dir,
-                        shader_cache_dir=shader_dir,
-                        game_dir=resolved_game,
-                        include_shaders=True,
-                        include_ini=True,
-                        include_romfs=True,
-                        storage_root=self._active_storage.root,
-                    )
+                    if use_ffpkg:
+                        deploy_ffpkg(
+                            self.ip_edit.text().strip(),
+                            int(self.port_spin.value()),
+                            title_dir.parent / f"{TITLE_ID}.ffpkg",
+                            storage_root=self._active_storage.root,
+                        )
+                    else:
+                        deploy_full_title(
+                            self.ip_edit.text().strip(),
+                            int(self.port_spin.value()),
+                            title_dir,
+                            shader_cache_dir=shader_dir,
+                            game_dir=resolved_game,
+                            include_shaders=True,
+                            include_ini=True,
+                            include_romfs=True,
+                            storage_root=self._active_storage.root,
+                        )
                 return resolved_game
 
             self._worker = TaskWorker(_do_build)

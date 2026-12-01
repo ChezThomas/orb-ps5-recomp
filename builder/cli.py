@@ -17,9 +17,11 @@ from typing import Any
 from builder import PROJECT_ROOT, REMOTE_DATA_ROOT, REMOTE_TITLE_ROOT, TITLE_ID, __version__
 from builder.artwork import ArtworkOptions, generate_orbitals_artwork
 from builder.bc7_dds import generate_ps5_home_dds
+from builder.ffpkg import build_ffpkg
 from builder.ftp_deploy import (
     DEFAULT_SHADER_CACHE_DIR,
     DEFAULT_TITLE_DIR,
+    deploy_ffpkg,
     deploy_full_title,
 )
 from builder.game_source import resolve_game_source
@@ -226,6 +228,7 @@ def run_full_build(
     title_dir: Path = DEFAULT_TITLE_DIR,
     shader_cache_dir: Path | None = None,
     build_shaders: bool = False,
+    pack_ffpkg: bool = False,
     cover_image: Path | None = None,
     logo_image: Path | None = None,
     resolution: str = "1080",
@@ -372,6 +375,15 @@ def run_full_build(
                 str(sc_dir / "orbitals_shaders.pack"),
             ],
             check=True,
+        )
+
+    if pack_ffpkg:
+        sc_dir = shader_cache_dir if shader_cache_dir is not None else default_shaders_dir()
+        build_ffpkg(
+            title_dir,
+            game_dir=resolved_game,
+            shader_cache_dir=sc_dir,
+            out_ffpkg=title_dir.parent / f"{TITLE_ID}.ffpkg",
         )
 
     return resolved_game

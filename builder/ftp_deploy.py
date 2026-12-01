@@ -36,7 +36,11 @@ SUPPORTED_STORAGE_ROOTS: tuple[str, ...] = (
 ALLOWED_REMOTE_PREFIXES: tuple[str, ...] = tuple(
     p
     for root in SUPPORTED_STORAGE_ROOTS
-    for p in (f"{root}/homebrew/{TITLE_ID}", f"{root}/orbitals-ps5")
+    for p in (
+        f"{root}/homebrew/{TITLE_ID}",
+        f"{root}/homebrew/{TITLE_ID}.ffpkg",
+        f"{root}/orbitals-ps5",
+    )
 )
 
 PROTECTED_SAVE_PREFIX = f"{REMOTE_DATA_ROOT}/saves"
@@ -560,3 +564,50 @@ def deploy_full_title(
         dirs=dirs,
         dry_run=False,
     )
+
+
+def deploy_ffpkg(
+    host: str,
+    port: int = 2121,
+    ffpkg_path: Path | None = None,
+    *,
+    storage_root: str = "/mnt/ext1",
+    force: bool = True,
+    dry_run: bool = False,
+    ftp_factory: Callable[[], Any] | None = None,
+    progress_cb: Callable[[str], None] | None = None,
+) -> DeployResult:
+    """Safely upload a single all-in-one PPSA99201.ffpkg image for ShadowMountPlus."""
+    if storage_root not in SUPPORTED_STORAGE_ROOTS:
+        raise ValueError(f"Unsupported PS5 storage root: {storage_root!r}")
+    src = Path(ffpkg_path) if ffpkg_path is not None else (DEFAULT_TITLE_DIR.parent / f"{TITLE_ID}.ffpkg")
+    if not src.is_file():
+        raise FileNotFoundError(f"Missing .ffpkg image: {src}")
+
+    remote_ffpkg = _assert_writable_remote(f"{storage_root}/homebrew/{TITLE_ID}.ffpkg")
+    if dry_run:
+        return DeployResult(uploaded=[remote_ffpkg], skipped=[], dirs=[], dry_run=True)
+
+    if not host or not host.strip():
+        raise ValueError("PS5 FTP host is required for deployment")
+
+    emit = progress_cb or (lambda _msg: None)
+    client = DkbFullFtpDeployer(host=host.strip(), port=port, ftp_factory=ftp_factory)
+    client.connect()
+    try:
+        # Ensure <storage_root>/homebrew exists without traversing outside allowed roots
+        if client._ftp is not None:
+            try:
+                client._ftp.mkd(f"{storage_root}/homebrew")
+            except Exception:
+                pass
+        emit(f"[ftp] Uploading {src.name} ({src.stat().st_size / (1024 * 1024):.1f} MiB) -> {remote_ffpkg} ...")
+        did_upload = client.upload_file(src, remote_ffpkg, force=force)
+        return DeployResult(
+            uploaded=[remote_ffpkg] if did_upload else [],
+            skipped=[] if did_upload else [remote_ffpkg],
+            dirs=[],
+            dry_run=False,
+        )
+    finally:
+        client.close()

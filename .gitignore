@@ -37,6 +37,8 @@ dlc/
 updates/
 shader-cache/
 *.pack
+*.ffpkg
+*.ffpkg.tmp
 *.sav
 *.log
 

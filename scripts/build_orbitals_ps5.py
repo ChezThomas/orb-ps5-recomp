@@ -294,6 +294,16 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "}",
         1,
     )
+    # Support all-in-one .ffpkg (/app0/Orbitals_data) while keeping g_exedir writable in /data/orbitals-ps5/
+    datadir_anchor = '  snprintf(g_datadir,sizeof g_datadir,"%s%s_data/",g_exedir,g_exename);'
+    assert datadir_anchor in main_c, "main.c g_datadir anchor missing"
+    main_c = main_c.replace(
+        datadir_anchor,
+        '  { const char *gd_=getenv("ORBITALS_PS5_GAME_DATA_DIR");\n'
+        '    if(gd_ && *gd_) snprintf(g_datadir,sizeof g_datadir,"%s/",gd_);\n'
+        '    else snprintf(g_datadir,sizeof g_datadir,"%s%s_data/",g_exedir,g_exename); }',
+        1,
+    )
     write_if_changed(staged_dir / "main.c", main_c)
 
     # 5) nvn_glue.c: FreeBSD pthread_getthreadid_np & pthread_set_name_np (no Linux SYS_gettid)

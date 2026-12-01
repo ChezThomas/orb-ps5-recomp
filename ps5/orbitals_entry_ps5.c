@@ -9,10 +9,28 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 extern int32_t sceSystemServiceHideSplashScreen(void);
 extern int swr_main(int argc, char **argv);
 extern const SwrModule *swr_module(void);
+
+/* Seed writable /data/orbitals-ps5/Orbitals.ini once from /app0/Orbitals.ini when running from an all-in-one .ffpkg. */
+static void seed_ini_from_app0(void) {
+    const char *dst_path = ORBITALS_PS5_DATA_ROOT "/Orbitals.ini";
+    const char *src_path = "/app0/Orbitals.ini";
+    if (access(dst_path, R_OK) == 0 || access(src_path, R_OK) != 0) return;
+    FILE *src = fopen(src_path, "rb");
+    if (!src) return;
+    FILE *dst = fopen(dst_path, "wb");
+    if (dst) {
+        char buf[4096];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, src)) > 0) (void)fwrite(buf, 1, n, dst);
+        fclose(dst);
+    }
+    fclose(src);
+}
 
 /* Satisfy runtime/main.c weak hook so dlopen() is bypassed completely on PS5. */
 const SwrModule *swr_module_static(void) {
@@ -28,6 +46,8 @@ int main(int argc, char **argv) {
     (void)mkdir(ORBITALS_PS5_LOGS_DIR, 0777);
     (void)mkdir(ORBITALS_PS5_SAVES_ROOT, 0777);
     (void)mkdir(ORBITALS_PS5_DATA_ROOT "/radv-shader-cache", 0777);
+    (void)mkdir(ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn", 0777);
+    (void)mkdir(ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/vk", 0777);
 
     char user_save[256] = {0};
     if (orbitals_ps5_user_save_dir(user_save, sizeof user_save)) {
@@ -64,7 +84,18 @@ int main(int argc, char **argv) {
     setenv("NXRT_VK_RT_UNBIND_KEEP", "1", 0);   /* avoid redundant RADV render pass ends */
     setenv("NXRT_VK_PHASES", "0", 0);           /* opt-in profiling (disabled by default to save CPU) */
     setenv("NXRT_VK_SHOT_WINDOW", "1", 0);      /* also emit snap.window.png (real swapchain w/ HUD + FrameGen) on snap.flag */
-    setenv("NXRT_SHADER_CACHE", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/cache", 0);
+    /* All-in-one .ffpkg (ShadowMountPlus mounts the UFS2 image read-only at /app0):
+     * read game assets & pre-translated shader pack directly from /app0 when bundled,
+     * while keeping saves/, radv-shader-cache/, Orbitals.ini, and logs/ writable in /data/orbitals-ps5. */
+    seed_ini_from_app0();
+    if (access("/app0/Orbitals_data/exefs/main.npdm", R_OK) == 0) {
+        setenv("ORBITALS_PS5_GAME_DATA_DIR", "/app0/Orbitals_data", 0);
+    }
+    if (access("/app0/Orbitals_nvn/cache/orbitals_shaders.pack", R_OK) == 0) {
+        setenv("NXRT_SHADER_CACHE", "/app0/Orbitals_nvn/cache", 0);
+    } else {
+        setenv("NXRT_SHADER_CACHE", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/cache", 0);
+    }
     setenv("NXRT_VK_CACHE_DIR", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/vk", 0);
     setenv("ORBITALS_PS5_RES", "1920x1080", 0);
 
