@@ -12,6 +12,7 @@ import tarfile
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 NUP_SUFFIXES: tuple[str, ...] = (".nup", ".nx")
 ENCRYPTED_SWITCH_SUFFIXES: tuple[str, ...] = (".xci", ".nsp")
@@ -209,7 +210,7 @@ def resolve_game_source(
             import nup_codec as _nup_codec  # type: ignore
 
             def _get_zstd() -> Any:
-                return _nup_codec.load(cache_root / "zstd_cache")
+                return _nup_codec.load_zstd(work_dir / "zstd_cache", lambda *_a: None)
 
             _nup.extract_base(src, extract_root, _get_zstd, lambda *_a: None)
         elif upstream_root is not None and (upstream_root / "tools" / "extract_nup.py").is_file():
