@@ -206,6 +206,11 @@ QPushButton#PrimaryBtn {
 QPushButton#PrimaryBtn:hover {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4ca8ff, stop:1 #9ad9ff);
 }
+QPushButton#PrimaryBtn:disabled {
+    background: #102033;
+    color: #55708a;
+    border: 1px solid #1a334e;
+}
 QPushButton#AccentBtn {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #e82c22, stop:1 #f3b86c);
     color: #08121f;
@@ -216,6 +221,11 @@ QPushButton#AccentBtn {
 QPushButton#AccentBtn:hover {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff4c3b, stop:1 #ffca80);
 }
+QPushButton#AccentBtn:disabled {
+    background: #1a2130;
+    color: #6b6360;
+    border: 1px solid #2b2934;
+}
 QPushButton#EmeraldBtn {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #36c98e, stop:1 #52e8a8);
     color: #06131c;
@@ -225,6 +235,26 @@ QPushButton#EmeraldBtn {
 }
 QPushButton#EmeraldBtn:hover {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #45db9e, stop:1 #75f4be);
+}
+QPushButton#EmeraldBtn:disabled {
+    background: #0e2420;
+    color: #4f776c;
+    border: 1px solid #1b3d35;
+}
+QProgressBar#BuildProgress {
+    background-color: #060d17;
+    color: #fff4e6;
+    border: 1px solid #244b74;
+    border-radius: 8px;
+    text-align: center;
+    font-weight: 700;
+    font-size: 11.5px;
+    min-height: 22px;
+    max-height: 22px;
+}
+QProgressBar#BuildProgress::chunk {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #e82c22, stop:0.6 #f3b86c, stop:1 #76c8ff);
+    border-radius: 7px;
 }
 QPlainTextEdit#LogBox {
     background-color: #060d17;
@@ -546,6 +576,7 @@ def _build_qt_classes() -> Any:
         QMainWindow,
         QMessageBox,
         QPlainTextEdit,
+        QProgressBar,
         QPushButton,
         QScrollArea,
         QSizePolicy,
@@ -603,6 +634,7 @@ def _build_qt_classes() -> Any:
 
     class TaskWorker(QThread):
         log_line = pyqtSignal(str)
+        progress = pyqtSignal(int, str)
         finished_ok = pyqtSignal(object)
         failed = pyqtSignal(str)
 
@@ -611,6 +643,9 @@ def _build_qt_classes() -> Any:
             self._fn = fn
             self._args = args
             self._kwargs = kwargs
+
+        def emit_progress(self, pct: int, msg: str) -> None:
+            self.progress.emit(max(0, min(100, int(pct))), str(msg))
 
         def run(self) -> None:
             try:
@@ -912,8 +947,17 @@ def _build_qt_classes() -> Any:
             self.log_box = QPlainTextEdit()
             self.log_box.setObjectName("LogBox")
             self.log_box.setReadOnly(True)
-            self.log_box.setFixedHeight(118)
+            self.log_box.setFixedHeight(112)
             rl.addWidget(self.log_box)
+
+            # Retro-Anime Cosmic HUD Progress Bar
+            self.progress_bar = QProgressBar()
+            self.progress_bar.setObjectName("BuildProgress")
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(0)
+            self.progress_bar.setFormat("%p%")
+            self.progress_bar.hide()
+            rl.addWidget(self.progress_bar)
 
             # Bottom Action Bar
             bar = QHBoxLayout()
@@ -1532,9 +1576,31 @@ def _build_qt_classes() -> Any:
             except Exception as exc:
                 self._log(f"[err] Artwork failed: {exc}")
 
-        def _set_busy(self, busy: bool) -> None:
-            for b in (self.btn_verify, self.btn_ftp_only, self.btn_build, self.btn_build_deploy):
+        def _is_busy(self) -> bool:
+            return self._worker is not None and self._worker.isRunning()
+
+        def _set_busy(self, busy: bool, *, label: str = "") -> None:
+            for b in (
+                self.btn_verify,
+                self.btn_ftp_only,
+                self.btn_build,
+                self.btn_build_deploy,
+                self.btn_apply_art,
+            ):
                 b.setEnabled(not busy)
+            if busy:
+                self.progress_bar.setRange(0, 100)
+                self.progress_bar.setValue(2)
+                self.progress_bar.setFormat(f"%p% · {label}" if label else "%p%")
+                self.progress_bar.show()
+
+        def _on_progress(self, pct: int, msg: str) -> None:
+            self.progress_bar.show()
+            self.progress_bar.setValue(max(0, min(100, pct)))
+            short = msg if len(msg) <= 78 else (msg[:75] + "...")
+            self.progress_bar.setFormat(f"%p% · {short}")
+            if msg:
+                self._log(msg)
 
         def _on_verify(self) -> None:
             try:
@@ -1544,6 +1610,8 @@ def _build_qt_classes() -> Any:
                 self._log(f"[err] Verify Kit failed: {exc}")
 
         def _on_deploy_only(self) -> None:
+            if self._is_busy():
+                return
             host = self.ip_edit.text().strip()
             port = int(self.port_spin.value())
             if not host:
@@ -1553,10 +1621,10 @@ def _build_qt_classes() -> Any:
             ffpkg_path = title_dir.parent / f"{TITLE_ID}.ffpkg"
             game_txt = self.game_edit.text().strip()
             game_dir = Path(game_txt) if game_txt and Path(game_txt).is_dir() else None
-            self._set_busy(True)
+            self._set_busy(True, label="FTP Deploy...")
             if self.chk_ffpkg.isChecked() and ffpkg_path.is_file():
                 self._log(f"[ftp] Deploying {ffpkg_path.name} -> {host}:{port} ({self._active_storage.root}/homebrew/)...")
-                self._worker = TaskWorker(
+                worker = TaskWorker(
                     deploy_ffpkg,
                     host,
                     port,
@@ -1565,7 +1633,7 @@ def _build_qt_classes() -> Any:
                 )
             else:
                 self._log(f"[ftp] Deploying {TITLE_ID} -> {host}:{port} ({self._active_storage.root})...")
-                self._worker = TaskWorker(
+                worker = TaskWorker(
                     deploy_full_title,
                     host,
                     port,
@@ -1577,11 +1645,15 @@ def _build_qt_classes() -> Any:
                     include_romfs=True,
                     storage_root=self._active_storage.root,
                 )
-            self._worker.finished_ok.connect(self._on_deploy_done)
-            self._worker.failed.connect(self._on_task_failed)
-            self._worker.start()
+            self._worker = worker
+            worker.progress.connect(self._on_progress)
+            worker.finished_ok.connect(self._on_deploy_done)
+            worker.failed.connect(self._on_task_failed)
+            worker.start()
 
         def _on_deploy_done(self, res: Any) -> None:
+            self.progress_bar.setValue(100)
+            self.progress_bar.setFormat("100% · OK")
             self._set_busy(False)
             self._log(
                 f"[ok] PS5 FTP deploy complete ({self._active_storage.root}): "
@@ -1589,6 +1661,8 @@ def _build_qt_classes() -> Any:
             )
 
         def _on_build(self, *, deploy_after: bool) -> None:
+            if self._is_busy():
+                return
             game_txt = self.game_edit.text().strip()
             if not game_txt:
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_game"])
@@ -1604,11 +1678,15 @@ def _build_qt_classes() -> Any:
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_ip"])
                 return
             title_dir, shader_dir = self._bundle_paths()
-            self._set_busy(True)
+            self._set_busy(True, label="PS5 Build...")
             self._log(f"[build] Starting PS5 build -> {title_dir} (shaders={self.chk_pretranslate.isChecked()})...")
 
+            worker_ref: list[TaskWorker] = []
+
             def _do_build() -> Any:
+                w = worker_ref[0]
                 use_ffpkg = self.chk_ffpkg.isChecked()
+                scale = 0.88 if deploy_after else 1.0
                 resolved_game = run_full_build(
                     game_input=Path(game_txt),
                     title_dir=title_dir,
@@ -1619,14 +1697,17 @@ def _build_qt_classes() -> Any:
                     logo_image=Path(logo_txt) if logo_txt and Path(logo_txt).is_file() else None,
                     resolution=str(self.res_combo.currentData()),
                     ue_fps=30,
+                    progress_cb=lambda pct, msg: w.emit_progress(int(pct * scale), msg),
                 )
                 if deploy_after:
+                    w.emit_progress(90, f"[ftp] Uploading to PS5 ({self._active_storage.root})...")
                     if use_ffpkg:
                         deploy_ffpkg(
                             self.ip_edit.text().strip(),
                             int(self.port_spin.value()),
                             title_dir.parent / f"{TITLE_ID}.ffpkg",
                             storage_root=self._active_storage.root,
+                            progress_cb=lambda m: w.emit_progress(95, m),
                         )
                     else:
                         deploy_full_title(
@@ -1639,19 +1720,27 @@ def _build_qt_classes() -> Any:
                             include_ini=True,
                             include_romfs=True,
                             storage_root=self._active_storage.root,
+                            progress_cb=lambda m: w.emit_progress(95, m),
                         )
+                    w.emit_progress(100, "[ok] FTP deploy complete.")
                 return resolved_game
 
-            self._worker = TaskWorker(_do_build)
-            self._worker.finished_ok.connect(self._on_build_done)
-            self._worker.failed.connect(self._on_task_failed)
-            self._worker.start()
+            worker = TaskWorker(_do_build)
+            worker_ref.append(worker)
+            self._worker = worker
+            worker.progress.connect(self._on_progress)
+            worker.finished_ok.connect(self._on_build_done)
+            worker.failed.connect(self._on_task_failed)
+            worker.start()
 
         def _on_build_done(self, _res: Any) -> None:
+            self.progress_bar.setValue(100)
+            self.progress_bar.setFormat("100% · OK")
             self._set_busy(False)
             self._log("[ok] PS5 build pipeline finished cleanly!")
 
         def _on_task_failed(self, err: str) -> None:
+            self.progress_bar.hide()
             self._set_busy(False)
             self._log(f"[err] {err}")
 

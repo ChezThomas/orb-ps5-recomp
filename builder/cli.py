@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -256,9 +257,11 @@ def run_full_build(
     jobs: int = 8,
     artwork_options: ArtworkOptions | None = None,
     lang: str = "es",
+    progress_cb: Callable[[int, str], None] | None = None,
 ) -> Path:
     """Run full Orbitals PS5-Port pipeline: extract -> code (-Os + AOT hints) -> nvn -> link -> assets -> shaders."""
     msg = MESSAGES["es" if lang == "es" else "en"]
+    emit = progress_cb or (lambda _pct, _txt: None)
     sdk_dir = resolve_sdk_dir()
     upstream_root = resolve_upstream_root()
     if not _is_valid_sdk(sdk_dir):
@@ -271,13 +274,16 @@ def run_full_build(
         raise ValueError("game_dir / game_input is required")
 
     work_root = title_dir.parent / "_work" if is_appimage_mode() else (PROJECT_ROOT / "build")
+    emit(5, "[1/7] Extracting / verifying game dump (.nup / exefs + romfs)...")
     resolved_game = resolve_game_source(
         src_path,
         work_dir=work_root / "game_data",
         upstream_root=upstream_root,
+        log_cb=lambda m: emit(8, m),
     )
     title_dir.mkdir(parents=True, exist_ok=True)
 
+    emit(15, "[2/7] Recompiling AArch64 -> C & cross-compiling (-Os + 28,175 AOT hints)...")
     subprocess.run(
         [
             sys.executable,
@@ -299,6 +305,7 @@ def run_full_build(
         ],
         check=True,
     )
+    emit(45, "[3/7] Building PS5 NVN2 Vulkan backend (libnvn_ps5.a)...")
     subprocess.run(
         [
             sys.executable,
@@ -314,6 +321,7 @@ def run_full_build(
         ],
         check=True,
     )
+    emit(55, "[4/7] Compiling PS5 runtime, linking & signing eboot.bin (FSELF)...")
     subprocess.run(
         [
             sys.executable,
@@ -336,6 +344,7 @@ def run_full_build(
         check=True,
     )
 
+    emit(65, "[5/7] Generating param.json, Orbitals.ini & 4K BC7 PS5 artwork...")
     asset_cmd = [
         sys.executable,
         str(PROJECT_ROOT / "scripts" / "prepare_ps5_assets.py"),
@@ -357,6 +366,7 @@ def run_full_build(
     subprocess.run(asset_cmd, check=True)
 
     if build_shaders:
+        emit(72, "[6/7] Pre-translating 23,134 shaders offline -> orbitals_shaders.pack...")
         sc_dir = shader_cache_dir if shader_cache_dir is not None else default_shaders_dir()
         sc_dir.mkdir(parents=True, exist_ok=True)
         nx_dir = upstream_root / "tools" / "nxshader"
@@ -400,14 +410,17 @@ def run_full_build(
         )
 
     if pack_ffpkg:
+        emit(88, "[7/7] Packing All-in-One UFS2 PPSA99201.ffpkg for ShadowMountPlus...")
         sc_dir = shader_cache_dir if shader_cache_dir is not None else default_shaders_dir()
         build_ffpkg(
             title_dir,
             game_dir=resolved_game,
             shader_cache_dir=sc_dir,
             out_ffpkg=title_dir.parent / f"{TITLE_ID}.ffpkg",
+            progress_cb=lambda m: emit(92, m),
         )
 
+    emit(100, "[ok] Build stage complete.")
     return resolved_game
 
 

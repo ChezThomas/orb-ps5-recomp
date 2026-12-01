@@ -236,6 +236,19 @@ def test_resolve_sdk_from_appimage_out_dir_and_apply_artwork(
     assert (sce_sys / "pic0.dds").is_file()
     assert (sce_sys / "pic1.dds").is_file()
     assert "[err]" not in win.log_box.toPlainText()
+
+    # Verify progress bar + strict button locking while busy and unlock on finish/fail
+    win._set_busy(True, label="PS5 Build...")
+    assert not win.progress_bar.isHidden()
+    for btn in (win.btn_verify, win.btn_ftp_only, win.btn_build, win.btn_build_deploy, win.btn_apply_art):
+        assert not btn.isEnabled()
+    win._on_progress(55, "[4/7] Linking eboot.bin...")
+    assert win.progress_bar.value() == 55
+    assert "Linking eboot.bin" in win.log_box.toPlainText()
+    win._on_task_failed("simulated error")
+    for btn in (win.btn_verify, win.btn_ftp_only, win.btn_build, win.btn_build_deploy, win.btn_apply_art):
+        assert btn.isEnabled()
+    assert win.progress_bar.isHidden()
     win.close()
     app.processEvents()
 
