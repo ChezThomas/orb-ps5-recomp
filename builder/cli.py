@@ -409,7 +409,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--jobs", type=int, default=8)
     p.add_argument("--cover-image", type=Path, default=None)
     p.add_argument("--logo-image", type=Path, default=None)
+    p.add_argument("--build-shaders", action="store_true", help="Pre-translate all 23,134 shaders into orbitals_shaders.pack.")
+    p.add_argument("--pack-ffpkg", action="store_true", help="Pack all-in-one UFS2 PPSA99201.ffpkg for ShadowMountPlus.")
     p.add_argument("--deploy-ftp", metavar="PS5_IP", default=None, help="Deploy safely via FTP (saves protected).")
+    p.add_argument("--storage-root", default="/data", help="PS5 storage root (/data, /mnt/ext1, /mnt/usb0).")
     p.add_argument("--ftp-port", type=int, default=2121)
     p.add_argument("--include-shaders", action="store_true", help="Also upload orbitals_shaders.pack.")
     p.add_argument("--shader-cache-dir", type=Path, default=default_shaders_dir())
@@ -457,6 +460,9 @@ def main(argv: list[str] | None = None) -> int:
         out = run_full_build(
             game_dir=game_dir,
             title_dir=args.title_dir,
+            shader_cache_dir=args.shader_cache_dir,
+            build_shaders=args.build_shaders,
+            pack_ffpkg=args.pack_ffpkg,
             resolution=args.resolution,
             ue_fps=args.ue_fps,
             jobs=args.jobs,
@@ -467,17 +473,29 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.deploy_ftp:
         did_any = True
-        res = deploy_full_title(
-            args.deploy_ftp,
-            port=args.ftp_port,
-            title_dir=args.title_dir,
-            shader_cache_dir=args.shader_cache_dir,
-            game_dir=args.game_dir,
-            include_shaders=args.include_shaders,
-            force=args.force,
-            dry_run=args.dry_run,
-            progress_cb=print,
-        )
+        ffpkg_path = args.title_dir.parent / f"{TITLE_ID}.ffpkg"
+        if args.pack_ffpkg and ffpkg_path.is_file():
+            res = deploy_ffpkg(
+                args.deploy_ftp,
+                port=args.ftp_port,
+                ffpkg_path=ffpkg_path,
+                storage_root=args.storage_root,
+                dry_run=args.dry_run,
+                progress_cb=print,
+            )
+        else:
+            res = deploy_full_title(
+                args.deploy_ftp,
+                port=args.ftp_port,
+                title_dir=args.title_dir,
+                shader_cache_dir=args.shader_cache_dir,
+                game_dir=args.game_dir,
+                include_shaders=args.include_shaders,
+                storage_root=args.storage_root,
+                force=args.force,
+                dry_run=args.dry_run,
+                progress_cb=print,
+            )
         print(f"{msg['deploy_done']}: uploaded={len(res.uploaded)} skipped={len(res.skipped)}")
 
     if not did_any:
