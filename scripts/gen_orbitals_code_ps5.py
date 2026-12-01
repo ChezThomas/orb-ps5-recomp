@@ -442,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gen-dir", type=Path, default=PROJECT_ROOT / "build" / "game_gen_ps5")
     ap.add_argument("--obj-dir", type=Path, default=PROJECT_ROOT / "build" / "game_obj_ps5")
     ap.add_argument("--sdk", type=Path, default=SDK_ROOT)
-    ap.add_argument("-O", dest="opt", default="z", choices=("0", "1", "2", "s", "z"))
+    ap.add_argument("-O", dest="opt", default="s", choices=("0", "1", "2", "s", "z"))
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--hot-chunks", type=Path, default=PROJECT_ROOT / "ps5" / "hot_chunks.txt")
     args = ap.parse_args(argv)
