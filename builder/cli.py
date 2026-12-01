@@ -273,7 +273,7 @@ def run_full_build(
     work_root = title_dir.parent / "_work" if is_appimage_mode() else (PROJECT_ROOT / "build")
     resolved_game = resolve_game_source(
         src_path,
-        cache_root=work_root / "game_data",
+        work_dir=work_root / "game_data",
         upstream_root=upstream_root,
     )
     title_dir.mkdir(parents=True, exist_ok=True)
