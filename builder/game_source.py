@@ -197,7 +197,7 @@ def resolve_game_source(
 
     if extract_root.exists():
         shutil.rmtree(extract_root)
-    extract_root.mkdir(parents=True, exist_ok=True)
+    extract_root.parent.mkdir(parents=True, exist_ok=True)
 
     if suffix in NUP_SUFFIXES:
         nup_mod_path = (upstream_root / "launcher" / "nup.py") if upstream_root is not None else None
@@ -214,6 +214,7 @@ def resolve_game_source(
 
             _nup.extract_base(src, extract_root, _get_zstd, lambda *_a: None)
         elif upstream_root is not None and (upstream_root / "tools" / "extract_nup.py").is_file():
+            extract_root.mkdir(parents=True, exist_ok=True)
             _log(f"Extracting Switch 2 container ({src.name}) -> {extract_root} ...")
             subprocess.run(
                 [
@@ -243,6 +244,7 @@ def resolve_game_source(
                 "(pass --keys or place it at ~/.switch/prod.keys)."
             )
         _log(f"Extracting Switch container ({src.name}) with user keys -> {extract_root} ...")
+        extract_root.mkdir(parents=True, exist_ok=True)
         subprocess.run(
             [
                 sys.executable,
