@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safe PS5 FTP deployer for the Phase 0 PPSA99200 smoke bundle."""
+"""Safe PS5 FTP deployer for the Phase 0 PPSA99201 smoke bundle."""
 
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_TITLE_DIR = PROJECT_ROOT / "out" / "PPSA99200"
-TITLE_ID = "PPSA99200"
+DEFAULT_TITLE_DIR = PROJECT_ROOT / "out" / "PPSA99201"
+TITLE_ID = "PPSA99201"
 REMOTE_TITLE_ROOT = f"/data/homebrew/{TITLE_ID}"
 REMOTE_DATA_ROOT = "/data/dkb-ps5"
 
 ALLOWED_REMOTE_PREFIXES: tuple[str, ...] = (
-    "/data/homebrew/PPSA99200",
+    "/data/homebrew/PPSA99201",
     "/data/dkb-ps5",
 )
 
@@ -27,9 +27,9 @@ PLANNED_REMOTE_DIRS: tuple[str, ...] = (
     "/data/dkb-ps5",
     "/data/dkb-ps5/logs",
     "/data/dkb-ps5/mesa-cache",
-    "/data/homebrew/PPSA99200",
-    "/data/homebrew/PPSA99200/sce_module",
-    "/data/homebrew/PPSA99200/sce_sys",
+    "/data/homebrew/PPSA99201",
+    "/data/homebrew/PPSA99201/sce_module",
+    "/data/homebrew/PPSA99201/sce_sys",
 )
 
 
@@ -233,7 +233,7 @@ def deploy_phase0_smoke(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Safely deploy Phase 0 PPSA99200 smoke bundle to PS5 over FTP.",
+        description="Safely deploy Phase 0 PPSA99201 smoke bundle to PS5 over FTP.",
     )
     parser.add_argument(
         "--host",
@@ -250,7 +250,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--title-dir",
         type=Path,
         default=DEFAULT_TITLE_DIR,
-        help=f"Local PPSA99200 staging directory (default: {DEFAULT_TITLE_DIR}).",
+        help=f"Local PPSA99201 staging directory (default: {DEFAULT_TITLE_DIR}).",
     )
     parser.add_argument(
         "--dry-run",

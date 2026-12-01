@@ -25,12 +25,124 @@ ALWAYS_UPLOAD_NAMES: frozenset[str] = frozenset(
 )
 SIZE_SKIP_MIN_BYTES = 65536  # 64 KiB
 
-ALLOWED_REMOTE_PREFIXES: tuple[str, ...] = (
-    REMOTE_TITLE_ROOT,
-    REMOTE_DATA_ROOT,
+SUPPORTED_STORAGE_ROOTS: tuple[str, ...] = (
+    "/data",
+    "/mnt/ext1",
+    "/mnt/usb0",
+    "/mnt/usb1",
+    "/mnt/usb2",
+)
+
+ALLOWED_REMOTE_PREFIXES: tuple[str, ...] = tuple(
+    p
+    for root in SUPPORTED_STORAGE_ROOTS
+    for p in (f"{root}/homebrew/{TITLE_ID}", f"{root}/orbitals-ps5")
 )
 
 PROTECTED_SAVE_PREFIX = f"{REMOTE_DATA_ROOT}/saves"
+PROTECTED_SAVE_PREFIXES: tuple[str, ...] = tuple(f"{root}/orbitals-ps5/saves" for root in SUPPORTED_STORAGE_ROOTS)
+
+
+@dataclass(frozen=True)
+class PS5StorageTarget:
+    """Detected PS5 storage mount point (Internal SSD, M.2 NVMe, or USB)."""
+
+    root: str
+    kind: str  # "internal" | "m2" | "usb"
+    label_en: str
+    label_es: str
+
+    @property
+    def title_root(self) -> str:
+        return f"{self.root}/homebrew/{TITLE_ID}"
+
+    @property
+    def data_root(self) -> str:
+        return f"{self.root}/orbitals-ps5"
+
+    def label(self, lang: str = "en") -> str:
+        return self.label_es if lang == "es" else self.label_en
+
+
+def default_storage_targets() -> list[PS5StorageTarget]:
+    """Return the built-in internal SSD target used when offline."""
+    return [
+        PS5StorageTarget(
+            root="/data",
+            kind="internal",
+            label_en="Internal SSD (/data) — default PS5 storage",
+            label_es="SSD Interno (/data) — almacenamiento PS5 por defecto",
+        )
+    ]
+
+
+def detect_ps5_storage(
+    host: str,
+    port: int = 2121,
+    *,
+    timeout: float = 8.0,
+    ftp_factory: Callable[[], Any] | None = None,
+) -> list[PS5StorageTarget]:
+    """Connect to PS5 ftpsrv and probe Internal SSD, M.2 NVMe (/mnt/ext1), and USB drives."""
+    if not host or not host.strip():
+        raise ValueError("PS5 IP / host is required")
+    factory = ftp_factory or ftplib.FTP
+    ftp = factory()
+    ftp.connect(host.strip(), int(port), timeout=timeout)
+    targets: list[PS5StorageTarget] = []
+    try:
+        ftp.login()
+        ftp.set_pasv(True)
+        candidates = (
+            (
+                "/data",
+                "internal",
+                "Internal SSD (/data) — default PS5 storage",
+                "SSD Interno (/data) — almacenamiento PS5 por defecto",
+            ),
+            (
+                "/mnt/ext1",
+                "m2",
+                "M.2 NVMe SSD (/mnt/ext1) — survives PS5 format",
+                "SSD M.2 NVMe (/mnt/ext1) — sobrevive formateo PS5",
+            ),
+            (
+                "/mnt/usb0",
+                "usb",
+                "USB Drive 0 (/mnt/usb0) — external USB",
+                "Unidad USB 0 (/mnt/usb0) — USB externo",
+            ),
+            (
+                "/mnt/usb1",
+                "usb",
+                "USB Drive 1 (/mnt/usb1) — external USB",
+                "Unidad USB 1 (/mnt/usb1) — USB externo",
+            ),
+            (
+                "/mnt/usb2",
+                "usb",
+                "USB Drive 2 (/mnt/usb2) — external USB",
+                "Unidad USB 2 (/mnt/usb2) — USB externo",
+            ),
+        )
+        for root, kind, en, es in candidates:
+            if root == "/data":
+                targets.append(PS5StorageTarget(root=root, kind=kind, label_en=en, label_es=es))
+                continue
+            try:
+                ftp.cwd(root)
+                targets.append(PS5StorageTarget(root=root, kind=kind, label_en=en, label_es=es))
+            except Exception:
+                continue
+    finally:
+        try:
+            ftp.quit()
+        except Exception:
+            try:
+                ftp.close()
+            except Exception:
+                pass
+    return targets or default_storage_targets()
 
 PLANNED_REMOTE_DIRS: tuple[str, ...] = (
     REMOTE_DATA_ROOT,
@@ -106,9 +218,9 @@ def assert_safe_remote(remote_path: str) -> str:
 
 
 def is_protected_save_path(remote_path: str) -> bool:
-    """Return True if *remote_path* targets ``/data/orbitals-ps5/saves`` or anything inside it."""
+    """Return True if *remote_path* targets any ``<root>/orbitals-ps5/saves`` directory."""
     norm = assert_safe_remote(remote_path)
-    return norm == PROTECTED_SAVE_PREFIX or norm.startswith(PROTECTED_SAVE_PREFIX + "/")
+    return any(norm == p or norm.startswith(p + "/") for p in PROTECTED_SAVE_PREFIXES)
 
 
 def _assert_writable_remote(remote_path: str) -> str:
@@ -299,8 +411,15 @@ def _build_full_upload_plan(
     shader_cache_dir: Path | None = None,
     game_dir: Path | None = None,
     include_shaders: bool = False,
+    include_ini: bool = True,
+    include_romfs: bool = True,
+    storage_root: str = "/data",
 ) -> tuple[list[str], list[tuple[Path, str]]]:
     """Build directory creation list and ordered upload plan with ``param.json`` strictly LAST."""
+    if storage_root not in SUPPORTED_STORAGE_ROOTS:
+        raise ValueError(f"Unsupported PS5 storage root: {storage_root!r}")
+    title_remote = f"{storage_root}/homebrew/{TITLE_ID}"
+    data_remote = f"{storage_root}/orbitals-ps5"
     eboot = title_dir / "eboot.bin"
     libc_prx = title_dir / "sce_module" / "libc.prx"
     param_json = title_dir / "sce_sys" / "param.json"
@@ -309,47 +428,61 @@ def _build_full_upload_plan(
         if not required.is_file():
             raise FileNotFoundError(f"Missing required deployment artifact: {required}")
 
-    dirs: list[str] = [assert_safe_remote(d) for d in PLANNED_REMOTE_DIRS]
+    planned_dirs = (
+        data_remote,
+        f"{data_remote}/logs",
+        f"{data_remote}/Orbitals_data",
+        f"{data_remote}/Orbitals_nvn",
+        f"{data_remote}/Orbitals_nvn/cache",
+        f"{data_remote}/Orbitals_nvn/vk",
+        f"{data_remote}/saves",
+        title_remote,
+        f"{title_remote}/sce_module",
+        f"{title_remote}/sce_sys",
+    )
+    dirs: list[str] = [assert_safe_remote(d) for d in planned_dirs]
     plan: list[tuple[Path, str]] = [
-        (eboot, _assert_writable_remote(f"{REMOTE_TITLE_ROOT}/eboot.bin")),
-        (libc_prx, _assert_writable_remote(f"{REMOTE_TITLE_ROOT}/sce_module/libc.prx")),
+        (eboot, _assert_writable_remote(f"{title_remote}/eboot.bin")),
+        (libc_prx, _assert_writable_remote(f"{title_remote}/sce_module/libc.prx")),
     ]
 
     for art_name in ("icon0.png", "pic0.dds", "pic1.dds"):
         art_path = title_dir / "sce_sys" / art_name
         if art_path.is_file():
-            plan.append((art_path, _assert_writable_remote(f"{REMOTE_TITLE_ROOT}/sce_sys/{art_name}")))
+            plan.append((art_path, _assert_writable_remote(f"{title_remote}/sce_sys/{art_name}")))
 
-    ini_path = Path(orbitals_ini) if orbitals_ini is not None else (title_dir / "Orbitals.ini")
-    if ini_path.is_file():
-        plan.append((ini_path, _assert_writable_remote(f"{REMOTE_DATA_ROOT}/Orbitals.ini")))
+    if include_ini:
+        ini_path = Path(orbitals_ini) if orbitals_ini is not None else (title_dir / "Orbitals.ini")
+        if ini_path.is_file():
+            plan.append((ini_path, _assert_writable_remote(f"{data_remote}/Orbitals.ini")))
 
     if include_shaders and shader_cache_dir is not None:
         sc = Path(shader_cache_dir)
         pack = sc if sc.is_file() else (sc / "orbitals_shaders.pack")
         if pack.is_file():
-            plan.append((pack, _assert_writable_remote(f"{REMOTE_DATA_ROOT}/Orbitals_nvn/cache/orbitals_shaders.pack")))
+            plan.append((pack, _assert_writable_remote(f"{data_remote}/Orbitals_nvn/cache/orbitals_shaders.pack")))
         elif sc.is_dir():
-            extra_dirs, shader_uploads = _collect_tree_uploads(sc, f"{REMOTE_DATA_ROOT}/Orbitals_nvn/cache")
+            extra_dirs, shader_uploads = _collect_tree_uploads(sc, f"{data_remote}/Orbitals_nvn/cache")
             dirs.extend(extra_dirs)
             plan.extend(shader_uploads)
 
     if game_dir is not None and Path(game_dir).is_dir():
-        for sub in ("exefs", "romfs"):
-            sub_dir = Path(game_dir) / sub
-            if sub_dir.is_dir():
-                extra_dirs, sub_uploads = _collect_tree_uploads(
-                    sub_dir,
-                    f"{REMOTE_DATA_ROOT}/Orbitals_data/{sub}",
-                )
-                dirs.extend(extra_dirs)
-                plan.extend(sub_uploads)
+        if include_romfs:
+            for sub in ("exefs", "romfs"):
+                sub_dir = Path(game_dir) / sub
+                if sub_dir.is_dir():
+                    extra_dirs, sub_uploads = _collect_tree_uploads(
+                        sub_dir,
+                        f"{data_remote}/Orbitals_data/{sub}",
+                    )
+                    dirs.extend(extra_dirs)
+                    plan.extend(sub_uploads)
         ent_tbl = Path(game_dir) / "ent_table.bin"
         if ent_tbl.is_file():
-            plan.append((ent_tbl, _assert_writable_remote(f"{REMOTE_DATA_ROOT}/Orbitals_data/ent_table.bin")))
+            plan.append((ent_tbl, _assert_writable_remote(f"{data_remote}/Orbitals_data/ent_table.bin")))
 
     # param.json MUST be uploaded strictly LAST so shadowmount only registers a complete bundle.
-    plan.append((param_json, _assert_writable_remote(f"{REMOTE_TITLE_ROOT}/sce_sys/param.json")))
+    plan.append((param_json, _assert_writable_remote(f"{title_remote}/sce_sys/param.json")))
 
     dedup_dirs = list(dict.fromkeys(dirs))
     return dedup_dirs, plan
@@ -364,6 +497,9 @@ def deploy_full_title(
     shader_cache_dir: Path | None = DEFAULT_SHADER_CACHE_DIR,
     game_dir: Path | None = None,
     include_shaders: bool = False,
+    include_ini: bool = True,
+    include_romfs: bool = True,
+    storage_root: str = "/data",
     force: bool = False,
     dry_run: bool = False,
     ftp_factory: Callable[[], Any] | None = None,
@@ -377,6 +513,9 @@ def deploy_full_title(
         shader_cache_dir=shader_cache_dir,
         game_dir=game_dir,
         include_shaders=include_shaders,
+        include_ini=include_ini,
+        include_romfs=include_romfs,
+        storage_root=storage_root,
     )
 
     if dry_run:

@@ -134,24 +134,24 @@ def test_resolve_xci_requires_keys_and_delegates(tmp_path: Path) -> None:
     assert "--keys" in m_run.call_args[0][0]
 
 
-def test_gui_obsidian_gold_and_folder_file_controls(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gui_retro_anime_hud_and_folder_file_controls(monkeypatch: pytest.MonkeyPatch) -> None:
     pyqt6 = pytest.importorskip("PyQt6.QtWidgets")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
     import builder.gui as gui_mod
 
     app = pyqt6.QApplication.instance() or pyqt6.QApplication([])
-    win = gui_mod.PS5OrbitalsBuilderWindow(lang="en")
-    assert "#16100a" in gui_mod.ORBITALS_STYLESHEET
-    assert "#f5c451" in gui_mod.ORBITALS_STYLESHEET
-    assert "&&" in win.grp_paths.title()
-    assert win.btn_browse_game.text() == "Folder..."
-    assert win.btn_browse_game_file.text() == "File..."
-    assert not win.txt_title_dir.text().startswith("/tmp/.mount_")
+    win = gui_mod.PS5OrbitalsBuilderWindow(lang="en", auto_connect_modal=False)
+    assert "#091421" in gui_mod.ORBITALS_STYLESHEET
+    assert "#4ca8ff" in gui_mod.ORBITALS_STYLESHEET
+    assert "#e82c22" in gui_mod.ORBITALS_STYLESHEET
+    assert len(win.nav_buttons) == 3
+    assert win.btn_browse_gdir.text() == "Folder"
+    assert win.btn_browse_nsp.text() == "Browse .nsp"
+    assert not win.out_edit.text().startswith("/tmp/.mount_")
 
     win.set_language("es")
-    assert win.btn_browse_game.text() == "Carpeta..."
-    assert win.btn_browse_game_file.text() == "Archivo..."
-    assert win.cmb_lang.currentIndex() == 1
+    assert win.btn_browse_gdir.text() == "Carpeta"
+    assert win.btn_browse_nsp.text() == "Elegir .nsp"
     win.close()
     app.processEvents()

@@ -3,7 +3,7 @@
 # Regla de Oro para Ports Autónomos de Switch 1 y Switch 2 a PS5
 
 **Ámbito:** Playbook estándar y reutilizable para todos los ports nativos de recompilación estática de Nintendo Switch 1 / Switch 2 a PlayStation 5 (Fat/Slim/Pro) usando PS5 Homebrew SDK + Vulkan RADV NAVI21.  
-**Probado en hardware real:** *Donkey Kong Bananza* (`PPSA99200`, Switch 2 v3.2.0 / `dkb458752`) en PS5 Fat/Slim — 1080p 3D a `54.4–57.9 FPS`, `0` shader misses offline, `6,031 MiB` DMEM libre y `0` crashes tras más de 9,500 cuadros.
+**Probado en hardware real:** *Orbitals* (`PPSA99201`, Switch 2) en PS5 Fat/Slim — 1080p nativo a `30.00 FPS` (`60.0 FG2X`), `0` crashes y audio 48 kHz sincronizado.
 
 ---
 
