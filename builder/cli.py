@@ -47,6 +47,8 @@ def default_title_dir() -> Path:
         cwd = Path.cwd()
         if str(cwd).startswith("/tmp/.mount_") or not os.access(cwd, os.W_OK):
             return Path.home() / "PS5OrbitalsBuilder-out" / TITLE_ID
+        if cwd.name == "out":
+            return cwd / TITLE_ID
         return cwd / "out" / TITLE_ID
     return DEFAULT_TITLE_DIR
 
@@ -57,6 +59,8 @@ def default_shaders_dir() -> Path:
         cwd = Path.cwd()
         if str(cwd).startswith("/tmp/.mount_") or not os.access(cwd, os.W_OK):
             return Path.home() / "PS5OrbitalsBuilder-out" / "shader_cache"
+        if cwd.name == "out":
+            return cwd.parent / "build" / "shader_cache"
         return cwd / "build" / "shader_cache"
     return DEFAULT_SHADER_CACHE_DIR
 
@@ -78,16 +82,32 @@ def _is_valid_upstream(upstream_root: Path) -> bool:
 
 
 def resolve_sdk_dir() -> Path:
-    """Resolve PS5 SDK directory via ORBITALS_PS5_SDK_SRC, bundled path, or cwd."""
+    """Resolve PS5 SDK directory via ORBITALS_PS5_SDK_SRC, bundled path, cwd, or APPIMAGE location."""
     env_sdk = os.environ.get("ORBITALS_PS5_SDK_SRC", "").strip()
     if env_sdk:
         return Path(env_sdk).expanduser()
-    if SDK_DIR.exists():
+    if _is_valid_sdk(SDK_DIR):
         return SDK_DIR
-    if is_appimage_mode():
-        cwd_sdk = Path.cwd() / "third_party" / "ps5-sdk"
-        if cwd_sdk.exists():
-            return cwd_sdk
+    candidates: list[Path] = []
+    cwd = Path.cwd()
+    candidates.extend(
+        [
+            cwd / "third_party" / "ps5-sdk",
+            cwd.parent / "third_party" / "ps5-sdk",
+        ]
+    )
+    appimage_env = os.environ.get("APPIMAGE", "").strip()
+    if appimage_env:
+        ai_dir = Path(appimage_env).expanduser().resolve().parent
+        candidates.extend(
+            [
+                ai_dir / "third_party" / "ps5-sdk",
+                ai_dir.parent / "third_party" / "ps5-sdk",
+            ]
+        )
+    for cand in candidates:
+        if _is_valid_sdk(cand):
+            return cand
     return SDK_DIR
 
 
@@ -446,7 +466,7 @@ def main(argv: list[str] | None = None) -> int:
         sce_sys = args.title_dir / "sce_sys"
         generate_orbitals_artwork(sce_sys, options=art_opts)
         if args.cover_image and args.cover_image.is_file():
-            generate_ps5_home_dds(sce_sys, cover_image=args.cover_image, logo_image=args.logo_image)
+            generate_ps5_home_dds(sce_sys, options=art_opts)
         print(f"[ok] Artwork written to {sce_sys}")
 
     if args.build:
