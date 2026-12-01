@@ -261,8 +261,9 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "nav_3_title": "3. Deploy to PS5",
         "nav_3_sub": "Storage picker & save-safe FTP",
         "status_ready": "Ready to build",
-        "status_spec": "PS5 RADV · -Os Zen 2 · 1080p Native\n60 FG2X · Seqlock + 28k AOT Hints",
         "btn_connect_sidebar": "Connect to PS5",
+        "btn_connected_sidebar": "Connected",
+        "btn_reconnect_page": "Reconnect",
         # Modal
         "modal_title": "Connect to your PS5",
         "modal_eyebrow": "PLAYSTATION 5 · FTPSRV",
@@ -317,9 +318,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "card_conn_hint": "Start ftpsrv on your PS5, connect, and choose Internal SSD, M.2 NVMe, or USB.",
         "lbl_storage": "PS5 Storage Target",
         "btn_connect_page": "Connect to PS5",
-        "chk_up_shaders": "Upload pre-translated shader cache (orbitals_shaders.pack)",
-        "chk_up_ini": "Upload / overwrite Orbitals.ini (1080p native + FG2X)",
-        "chk_up_romfs": "Also upload exefs + romfs (~9.6 GiB · first install only)",
+        "deploy_auto_note": "Incremental safe deploy automatically sends everything required (eboot.bin, ent_table.bin, sce_sys, pre-translated shader cache, Orbitals.ini, and exefs/romfs — unchanged large files are skipped automatically). Your saves/ folder is strictly protected.",
         # Bottom bar
         "btn_verify": "Verify Kit",
         "btn_ftp_only": "FTP Upload Only",
@@ -341,8 +340,9 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "nav_3_title": "3. Deploy a PS5",
         "nav_3_sub": "Selector de disco y FTP seguro",
         "status_ready": "Listo para compilar",
-        "status_spec": "PS5 RADV · -Os Zen 2 · 1080p Nativo\n60 FG2X · Seqlock + 28k Hints AOT",
         "btn_connect_sidebar": "Conectar a PS5",
+        "btn_connected_sidebar": "Conectado",
+        "btn_reconnect_page": "Reconectar",
         # Modal
         "modal_title": "Conectar a tu PS5",
         "modal_eyebrow": "PLAYSTATION 5 · FTPSRV",
@@ -397,9 +397,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "card_conn_hint": "Inicia ftpsrv en tu PS5, conecta y elige SSD Interno, M.2 NVMe o USB.",
         "lbl_storage": "Almacenamiento destino en PS5",
         "btn_connect_page": "Conectar a PS5",
-        "chk_up_shaders": "Subir caché de shaders pre-traducidos (orbitals_shaders.pack)",
-        "chk_up_ini": "Subir / sobrescribir Orbitals.ini (1080p nativo + FG2X)",
-        "chk_up_romfs": "Subir también exefs + romfs (~9.6 GiB · solo primera instalación)",
+        "deploy_auto_note": "El despliegue incremental seguro envía automáticamente todo lo necesario (eboot.bin, ent_table.bin, sce_sys, caché de shaders pre-traducidos, Orbitals.ini y exefs/romfs — los archivos grandes sin cambios se omiten automáticamente). Tu carpeta saves/ está protegida.",
         # Bottom bar
         "btn_verify": "Verificar Kit",
         "btn_ftp_only": "Solo Subir FTP",
@@ -724,8 +722,8 @@ def _build_qt_classes() -> Any:
             self._storage_targets: list[PS5StorageTarget] = default_storage_targets()
             self._active_storage: PS5StorageTarget = self._storage_targets[0]
 
-            self.setMinimumSize(1080, 720)
-            self.resize(1180, 780)
+            self.setMinimumSize(1240, 760)
+            self.resize(1340, 820)
             self._build_ui()
             self._apply_lang()
             self._refresh_tree()
@@ -746,7 +744,7 @@ def _build_qt_classes() -> Any:
             # ---- Left Sidebar (PlayStation icon buttons + ES/EN toggle) ----
             sidebar = QWidget()
             sidebar.setObjectName("Sidebar")
-            sidebar.setFixedWidth(252)
+            sidebar.setFixedWidth(284)
             sb = QVBoxLayout(sidebar)
             sb.setContentsMargins(16, 18, 16, 16)
             sb.setSpacing(14)
@@ -823,20 +821,18 @@ def _build_qt_classes() -> Any:
 
             sb.addStretch(1)
 
-            # Bottom PS5 status card
+            # Bottom PS5 status card (clean, no clipped spec clutter)
             scard = QFrame()
             scard.setObjectName("StatusCard")
             sl = QVBoxLayout(scard)
             sl.setContentsMargins(12, 12, 12, 12)
-            sl.setSpacing(6)
+            sl.setSpacing(8)
             self.lbl_status_dot = QLabel()
             self.lbl_status_dot.setStyleSheet("color: #52e8a8; font-weight: 700; font-size: 12px;")
-            self.lbl_status_spec = QLabel()
-            self.lbl_status_spec.setStyleSheet("color: #94b2ce; font-size: 11px;")
+            self.lbl_status_dot.setWordWrap(True)
             self.btn_connect_sb = QPushButton()
             self.btn_connect_sb.clicked.connect(self._open_connect_dialog)
             sl.addWidget(self.lbl_status_dot)
-            sl.addWidget(self.lbl_status_spec)
             sl.addWidget(self.btn_connect_sb)
             sb.addWidget(scard)
 
@@ -1198,15 +1194,13 @@ def _build_qt_classes() -> Any:
             self.storage_combo.currentIndexChanged.connect(self._on_storage_changed)
             c1l.addWidget(self.storage_combo)
 
-            self.chk_up_shaders = QCheckBox()
-            self.chk_up_shaders.setChecked(True)
-            self.chk_up_ini = QCheckBox()
-            self.chk_up_ini.setChecked(True)
-            self.chk_up_romfs = QCheckBox()
-            self.chk_up_romfs.setChecked(False)
-            c1l.addWidget(self.chk_up_shaders)
-            c1l.addWidget(self.chk_up_ini)
-            c1l.addWidget(self.chk_up_romfs)
+            self.lbl_deploy_auto = QLabel()
+            self.lbl_deploy_auto.setWordWrap(True)
+            self.lbl_deploy_auto.setStyleSheet(
+                "background-color: #07111e; border: 1px solid #244b74; border-radius: 8px; "
+                "padding: 10px 12px; color: #c8ddf0; font-size: 12px;"
+            )
+            c1l.addWidget(self.lbl_deploy_auto)
             lay.addWidget(c1)
             lay.addStretch(1)
 
@@ -1240,8 +1234,6 @@ def _build_qt_classes() -> Any:
             for i in range(3):
                 self._nav_titles[i].setText(t[f"nav_{i + 1}_title"])
                 self._nav_subs[i].setText(t[f"nav_{i + 1}_sub"])
-            self.lbl_status_spec.setText(t["status_spec"])
-            self.btn_connect_sb.setText(f"⚡ {t['btn_connect_sidebar']}")
 
             # Page 1
             self.p1_eyebrow.setText(t["p1_eyebrow"])
@@ -1293,10 +1285,8 @@ def _build_qt_classes() -> Any:
             self.lbl_p3_ip.setText(t["ip_label"])
             self.lbl_p3_port.setText(t["port_label"])
             self.lbl_storage.setText(t["lbl_storage"])
-            self.btn_connect_page.setText(t["btn_connect_page"])
-            self.chk_up_shaders.setText(t["chk_up_shaders"])
-            self.chk_up_ini.setText(t["chk_up_ini"])
-            self.chk_up_romfs.setText(t["chk_up_romfs"])
+            self.lbl_deploy_auto.setText(t["deploy_auto_note"])
+            self._refresh_status_card()
 
             # Refresh storage dropdown labels in active language
             cur_root = self._active_storage.root
@@ -1328,8 +1318,16 @@ def _build_qt_classes() -> Any:
             t = UI_STRINGS[self._lang]
             if self._connected:
                 self.lbl_status_dot.setText(f"● PS5 ({self._ps5_host} · {self._active_storage.root})")
+                self.btn_connect_sb.setText(f"✓ {t['btn_connected_sidebar']}")
+                self.btn_connect_sb.setObjectName("EmeraldBtn")
+                self.btn_connect_page.setText(f"↻ {t['btn_reconnect_page']}")
             else:
                 self.lbl_status_dot.setText(f"● {t['status_ready']}")
+                self.btn_connect_sb.setText(f"⚡ {t['btn_connect_sidebar']}")
+                self.btn_connect_sb.setObjectName("")
+                self.btn_connect_page.setText(t["btn_connect_page"])
+            self.btn_connect_sb.style().unpolish(self.btn_connect_sb)
+            self.btn_connect_sb.style().polish(self.btn_connect_sb)
 
         def _on_storage_changed(self, idx: int) -> None:
             if 0 <= idx < len(self._storage_targets):
@@ -1468,9 +1466,11 @@ def _build_qt_classes() -> Any:
                 b.setEnabled(not busy)
 
         def _on_verify(self) -> None:
-            title_dir, shader_dir = self._bundle_paths()
-            report = collect_readiness(title_dir=title_dir, shader_cache_dir=shader_dir)
-            self._log(format_readiness(report, lang=self._lang))
+            try:
+                report = collect_readiness()
+                self._log(format_readiness(report, lang=self._lang))
+            except Exception as exc:
+                self._log(f"[err] Verify Kit failed: {exc}")
 
         def _on_deploy_only(self) -> None:
             host = self.ip_edit.text().strip()
@@ -1490,9 +1490,9 @@ def _build_qt_classes() -> Any:
                 title_dir,
                 shader_cache_dir=shader_dir,
                 game_dir=game_dir,
-                include_shaders=self.chk_up_shaders.isChecked(),
-                include_ini=self.chk_up_ini.isChecked(),
-                include_romfs=self.chk_up_romfs.isChecked(),
+                include_shaders=True,
+                include_ini=True,
+                include_romfs=True,
                 storage_root=self._active_storage.root,
             )
             self._worker.finished_ok.connect(self._on_deploy_done)
@@ -1537,9 +1537,9 @@ def _build_qt_classes() -> Any:
                         int(self.port_spin.value()),
                         title_dir,
                         shader_cache_dir=shader_dir,
-                        include_shaders=self.chk_up_shaders.isChecked(),
-                        include_ini=self.chk_up_ini.isChecked(),
-                        include_romfs=self.chk_up_romfs.isChecked(),
+                        include_shaders=True,
+                        include_ini=True,
+                        include_romfs=True,
                         storage_root=self._active_storage.root,
                     )
                 return res

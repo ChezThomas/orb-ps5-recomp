@@ -81,3 +81,27 @@ def test_gui_strings_bilingual_and_no_xci_keys_or_mods() -> None:
     assert "/mnt/ext1/homebrew/PPSA99201/" in tree
     assert "/mnt/ext1/orbitals-ps5/" in tree
     assert "saves/" in tree
+
+
+def test_gui_verify_kit_and_connected_reconnect_labels() -> None:
+    import os
+
+    pyqt6 = pytest.importorskip("PyQt6.QtWidgets")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from builder.gui import PS5OrbitalsBuilderWindow
+
+    app = pyqt6.QApplication.instance() or pyqt6.QApplication([])
+    win = PS5OrbitalsBuilderWindow(lang="en", auto_connect_modal=False)
+    win._on_verify()
+    assert "SDK" in win.log_box.toPlainText() or "kit" in win.log_box.toPlainText().lower()
+
+    win._connected = True
+    win._refresh_status_card()
+    assert "Connected" in win.btn_connect_sb.text()
+    assert "Reconnect" in win.btn_connect_page.text()
+
+    win.set_language("es")
+    assert "Conectado" in win.btn_connect_sb.text()
+    assert "Reconectar" in win.btn_connect_page.text()
+    win.close()
+    app.processEvents()
