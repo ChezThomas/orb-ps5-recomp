@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_UPSTREAM = PROJECT_ROOT.parent / "orbitals-pc-recomp"
+DEFAULT_UPSTREAM = PROJECT_ROOT / "third_party" / "upstream"
 SDK_ROOT = PROJECT_ROOT / "third_party" / "ps5-sdk"
 PS5_CODE_BASE = 0x40000000  # 1 GiB: keeps [0x400000, 1 GiB) free for PIE eboot.bin
 PS5_ENT_TABLE_RUNTIME_PATH = "/data/orbitals-ps5/Orbitals_data/ent_table.bin"

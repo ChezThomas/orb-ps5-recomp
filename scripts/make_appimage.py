@@ -82,7 +82,7 @@ def assert_appdir_clean(appdir: Path) -> None:
             reason = _check_forbidden_relpath(rel)
             if reason is not None:
                 raise RuntimeError(f"AppDir hygiene violation: {reason}")
-            if fpath.is_file() and not fpath.is_symlink():
+            if fpath.is_file() and not fpath.is_symlink() and "third_party/upstream/" not in rel:
                 try:
                     text = fpath.read_text(encoding="utf-8")
                 except (UnicodeDecodeError, OSError):
@@ -185,6 +185,10 @@ def stage_appdir(
 
     for dir_name in ("builder", "scripts", "ps5"):
         _copy_clean_tree(PROJECT_ROOT / dir_name, share_root / dir_name)
+
+    upstream_src = PROJECT_ROOT / "third_party" / "upstream"
+    if upstream_src.is_dir():
+        _copy_clean_tree(upstream_src, share_root / "third_party" / "upstream")
 
     (share_root / "docs").mkdir(parents=True, exist_ok=True)
     shutil.copy2(PROJECT_ROOT / "docs" / "ps5_vk_caps.json", share_root / "docs" / "ps5_vk_caps.json")

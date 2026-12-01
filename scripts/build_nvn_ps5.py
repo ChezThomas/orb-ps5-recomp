@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_UPSTREAM = PROJECT_ROOT.parent / "orbitals-pc-recomp"
+DEFAULT_UPSTREAM = PROJECT_ROOT / "third_party" / "upstream"
 SDK_ROOT = PROJECT_ROOT / "third_party" / "ps5-sdk"
 PS5_DIR = PROJECT_ROOT / "ps5"
 COMPAT_INC = PS5_DIR / "nvn_compat"

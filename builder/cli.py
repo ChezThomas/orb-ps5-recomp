@@ -24,7 +24,7 @@ from builder.ftp_deploy import (
 )
 from builder.game_source import resolve_game_source
 
-UPSTREAM_ROOT = PROJECT_ROOT.parent / "orbitals-pc-recomp"
+UPSTREAM_ROOT = PROJECT_ROOT / "third_party" / "upstream"
 SDK_DIR = PROJECT_ROOT / "third_party" / "ps5-sdk"
 CAPS_PATH = PROJECT_ROOT / "docs" / "ps5_vk_caps.json"
 RUNTIME_ARCHIVE = PROJECT_ROOT / "build" / "runtime_ps5" / "liborbitals_rt_ps5.a"
