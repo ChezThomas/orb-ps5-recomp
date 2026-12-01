@@ -45,6 +45,7 @@ int main(int argc, char **argv) {
     setenv("NXRT_GFX", "vulkan", 0);
     setenv("SWR_NO_NXS_LIVE", "1", 0);
     setenv("NXRT_SHADER_TOOL", "off", 0);
+    setenv("NXRT_VK_VALIDATION", "0", 0);       /* Issue #45: disable Vulkan validation layer lookup/overhead */
     setenv("NXRT_VK_FLIGHT", "0", 0);           /* disable flight recorder overhead */
     setenv("NXRT_VK_STAGING_MB", "256", 0);     /* eliminate staging overflow waits in 2P UE5 scenes */
     setenv("NXRT_VK_WB_GPU", "1", 0);           /* GPU compute writeback diff (frees Zen 2 CPU) */
