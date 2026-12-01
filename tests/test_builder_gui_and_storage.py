@@ -158,6 +158,33 @@ def test_build_and_dry_deploy_ffpkg_shadowmountplus(tmp_path: Path) -> None:
     dep = deploy_ffpkg("10.0.0.195", 2121, out_ffpkg, storage_root="/mnt/ext1", dry_run=True)
     assert dep.uploaded == ["/mnt/ext1/homebrew/PPSA99201.ffpkg"]
 
+    # Also test real upload codepath with a mock FTP client (catches upload_file signature mismatches)
+    stored: list[str] = []
+
+    class _MockUploadFtp(_FakeFtp):
+        def mkd(self, path: str) -> None:
+            pass
+
+        def delete(self, path: str) -> None:
+            pass
+
+        def storbinary(self, cmd: str, fp: object, blocksize: int = 8192) -> None:
+            stored.append(cmd)
+
+        def sendcmd(self, cmd: str) -> str:
+            return "200 OK"
+
+    dep_live = deploy_ffpkg(
+        "10.0.0.195",
+        2121,
+        out_ffpkg,
+        storage_root="/mnt/ext1",
+        dry_run=False,
+        ftp_factory=lambda: _MockUploadFtp({"/mnt/ext1", "/mnt/ext1/homebrew"}),
+    )
+    assert dep_live.uploaded == ["/mnt/ext1/homebrew/PPSA99201.ffpkg"]
+    assert stored == ["STOR /mnt/ext1/homebrew/PPSA99201.ffpkg"]
+
     tree = format_ps5_structure_tree("/mnt/ext1", "es", ffpkg=True)
     assert "/mnt/ext1/homebrew/PPSA99201.ffpkg" in tree
     assert "/app0" in tree
