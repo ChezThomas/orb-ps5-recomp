@@ -818,6 +818,7 @@ def link_and_sign(
     code_lib: Path,
     sdk_root: Path,
     out_dir: Path,
+    link_dir: Path | None = None,
 ) -> Path:
     kit = sdk_root / "kit"
     tools = sdk_root / "tools" / "bin"
@@ -833,7 +834,7 @@ def link_and_sign(
     stubs = [str(kit / "lib" / "stubs" / n) for n in ("libSceAgc.so", "libSceAgcDriver.so")]
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    link_dir = PROJECT_ROOT / "build" / "link_ps5"
+    link_dir = link_dir if link_dir is not None else (PROJECT_ROOT / "build" / "link_ps5")
     link_dir.mkdir(parents=True, exist_ok=True)
     elf = link_dir / "orbitals-ps5.elf"
     eboot_elf = link_dir / "eboot.elf.new"
@@ -969,13 +970,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--nvn-lib", type=Path, default=PROJECT_ROOT / "build" / "nvn_ps5" / "libnvn_ps5.a")
     ap.add_argument("--code-lib", type=Path, default=PROJECT_ROOT / "build" / "game_obj_ps5" / "liborbitals_code_ps5.a")
     ap.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "out" / TITLE_ID)
+    ap.add_argument("--build-dir", type=Path, default=PROJECT_ROOT / "build")
     ap.add_argument("--jobs", type=int, default=6)
     args = ap.parse_args(argv)
 
-    rt_lib = build_runtime(args.upstream.resolve(), PROJECT_ROOT / "build" / "runtime_ps5", args.sdk.resolve(), args.jobs)
+    build_dir = args.build_dir.resolve()
+    rt_lib = build_runtime(args.upstream.resolve(), build_dir / "runtime_ps5", args.sdk.resolve(), args.jobs)
     if args.runtime_only:
         return 0
-    link_and_sign(rt_lib, args.nvn_lib.resolve(), args.code_lib.resolve(), args.sdk.resolve(), args.out_dir.resolve())
+    link_and_sign(
+        rt_lib,
+        args.nvn_lib.resolve(),
+        args.code_lib.resolve(),
+        args.sdk.resolve(),
+        args.out_dir.resolve(),
+        link_dir=build_dir / "link_ps5",
+    )
     return 0
 
 

@@ -308,6 +308,8 @@ def run_full_build(
             str(work_root / "game_obj_ps5" / "liborbitals_code_ps5.a"),
             "--out-dir",
             str(title_dir),
+            "--build-dir",
+            str(work_root),
             "--jobs",
             str(jobs),
         ],
