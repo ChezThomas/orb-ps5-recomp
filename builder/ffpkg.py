@@ -124,21 +124,38 @@ def build_ffpkg(
             [
                 dotnet,
                 str(dll),
-                "makefs",
+                "newfs",
+                "-O",
+                "2",
+                "-b",
+                "65536",
+                "-f",
+                "65536",
+                "-m",
+                "0",
                 "-S",
                 "4096",
-                "-t",
-                "ffs",
-                "-o",
-                "version=2,minfree=0,softupdates=0,optimization=space",
-                str(tmp_out),
+                "-i",
+                "262144",
+                "-D",
                 str(stage_dir),
+                str(tmp_out),
             ],
             check=True,
         )
+        log(f"[ffpkg] Verifying UFS2 filesystem integrity (fsck_ufs -nf) ...")
+        fsck = subprocess.run(
+            [dotnet, str(dll), "fsck_ufs", "-nf", str(tmp_out)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if fsck.returncode != 0 or "is clean" not in fsck.stdout:
+            tmp_out.unlink(missing_ok=True)
+            raise RuntimeError(f"UFS2 integrity check failed (rc={fsck.returncode}):\n{fsck.stdout}\n{fsck.stderr}")
         tmp_out.replace(out_path)
         size_mb = out_path.stat().st_size / (1024 * 1024)
-        log(f"[ok] All-in-one ShadowMountPlus .ffpkg ready: {out_path} ({size_mb:.1f} MiB)")
+        log(f"[ok] All-in-one ShadowMountPlus .ffpkg ready & verified clean: {out_path} ({size_mb:.1f} MiB)")
         return out_path
     finally:
         if stage_dir.exists():
