@@ -537,6 +537,163 @@ void orbitals_ps5_sample_hot_chunks(const char *out_path, int duration_ms) {
     )
     write_if_changed(staged_dir / "svc_core.c", svc_c)
 
+    # 8d) mem.c: lock-free seqlock mem_query() with fixed blk[16384] table (builds on 1b staged mem.c).
+    # PS5 host-RIP profiling (v65_rip_prof) showed 64.9% of all 4 hottest UE5 threads
+    # (68.8% of critical path tid=82) contended on libkernel mutex lock + 5.3% in mem_query.
+    mem_c = (staged_dir / "mem.c").read_text(encoding="utf-8")
+    blk_anchor = "static MemBlock* blk; static int nblk, capblk;\nstatic PMutex g_memlock;"
+    assert blk_anchor in mem_c, "mem.c blk/g_memlock anchor missing"
+    mem_c = mem_c.replace(
+        blk_anchor,
+        "enum { MEM_MAX_BLK = 16384 };\n"
+        "static MemBlock blk[MEM_MAX_BLK]; static int nblk;\n"
+        "static PMutex g_memlock;\n"
+        "static volatile u32 g_mem_seq = 0;\n"
+        "#define MEM_SEQ_BEGIN() do { __atomic_fetch_add(&g_mem_seq, 1u, __ATOMIC_RELEASE); __atomic_thread_fence(__ATOMIC_SEQ_CST); } while (0)\n"
+        "#define MEM_SEQ_END()   do { __atomic_fetch_add(&g_mem_seq, 1u, __ATOMIC_RELEASE); } while (0)",
+        1,
+    )
+    ins_anchor = (
+        "static void ins_at(int i, MemBlock b){\n"
+        "  if(nblk==capblk){ capblk=capblk? capblk*2 : 256; blk=realloc(blk,sizeof(MemBlock)*capblk); }\n"
+        "  memmove(blk+i+1,blk+i,sizeof(MemBlock)*(nblk-i)); blk[i]=b; nblk++; }"
+    )
+    assert ins_anchor in mem_c, "mem.c ins_at anchor missing"
+    mem_c = mem_c.replace(
+        ins_anchor,
+        "static void ins_at(int i, MemBlock b){\n"
+        "  if(nblk>=MEM_MAX_BLK) fatal(\"mem: exceeded %d blocks\", MEM_MAX_BLK);\n"
+        "  memmove(blk+i+1,blk+i,sizeof(MemBlock)*(nblk-i)); blk[i]=b; __atomic_store_n(&nblk, nblk+1, __ATOMIC_RELEASE); }",
+        1,
+    )
+    del_anchor = "static void del_at(int i){ memmove(blk+i,blk+i+1,sizeof(MemBlock)*(nblk-i-1)); nblk--; }"
+    assert del_anchor in mem_c, "mem.c del_at anchor missing"
+    mem_c = mem_c.replace(
+        del_anchor,
+        "static void del_at(int i){ memmove(blk+i,blk+i+1,sizeof(MemBlock)*(nblk-i-1)); __atomic_store_n(&nblk, nblk-1, __ATOMIC_RELEASE); }",
+        1,
+    )
+    # Bracket all mutators of blk[]/nblk with MEM_SEQ_BEGIN() / MEM_SEQ_END() under g_memlock
+    map_anchor = "  int i=0; while(i<nblk && blk[i].addr<a) i++;\n  MemBlock b={a,s,state,perm,0,0,0}; ins_at(i,b); merge();\n  pm_unlock(&g_memlock); return 0; }"
+    assert map_anchor in mem_c, "mem.c mem_map anchor missing"
+    mem_c = mem_c.replace(
+        map_anchor,
+        "  MEM_SEQ_BEGIN();\n"
+        "  int i=0; while(i<nblk && blk[i].addr<a) i++;\n"
+        "  MemBlock b={a,s,state,perm,0,0,0}; ins_at(i,b); merge();\n"
+        "  MEM_SEQ_END();\n"
+        "  pm_unlock(&g_memlock); return 0; }",
+        1,
+    )
+    unmap_anchor = (
+        "  pm_lock(&g_memlock);\n"
+        "  split_at(a); split_at(a+s);\n"
+        "  for(int i=0;i<nblk;){ MemBlock* b=&blk[i]; if(b->addr>=a && b->addr+b->size<=a+s) del_at(i); else i++; }\n"
+        "  plat_vm_decommit(GP(a),s);"
+    )
+    assert unmap_anchor in mem_c, "mem.c mem_unmap anchor missing"
+    mem_c = mem_c.replace(
+        unmap_anchor,
+        "  pm_lock(&g_memlock);\n"
+        "  MEM_SEQ_BEGIN();\n"
+        "  split_at(a); split_at(a+s);\n"
+        "  for(int i=0;i<nblk;){ MemBlock* b=&blk[i]; if(b->addr>=a && b->addr+b->size<=a+s) del_at(i); else i++; }\n"
+        "  MEM_SEQ_END();\n"
+        "  plat_vm_decommit(GP(a),s);",
+        1,
+    )
+    st_anchor = (
+        "  pm_lock(&g_memlock); split_at(a); split_at(a+s);\n"
+        "  for(int i=0;i<nblk;i++){ MemBlock* b=&blk[i]; if(b->addr>=a && b->addr+b->size<=a+s){ if(state!=0xFFFFFFFFu) b->state=state; if(perm!=0xFFFFFFFFu) b->perm=perm; } }\n"
+        "  merge(); pm_unlock(&g_memlock); return 0; }"
+    )
+    assert st_anchor in mem_c, "mem.c mem_set_state anchor missing"
+    mem_c = mem_c.replace(
+        st_anchor,
+        "  pm_lock(&g_memlock); MEM_SEQ_BEGIN(); split_at(a); split_at(a+s);\n"
+        "  for(int i=0;i<nblk;i++){ MemBlock* b=&blk[i]; if(b->addr>=a && b->addr+b->size<=a+s){ if(state!=0xFFFFFFFFu) b->state=state; if(perm!=0xFFFFFFFFu) b->perm=perm; } }\n"
+        "  merge(); MEM_SEQ_END(); pm_unlock(&g_memlock); return 0; }",
+        1,
+    )
+    at_anchor = (
+        "  pm_lock(&g_memlock); split_at(a); split_at(a+s);\n"
+        "  for(int i=0;i<nblk;i++){ MemBlock* b=&blk[i]; if(b->addr>=a && b->addr+b->size<=a+s) b->attr=(b->attr&~mask)|(attr&mask); }\n"
+        "  merge(); pm_unlock(&g_memlock); return 0; }"
+    )
+    assert at_anchor in mem_c, "mem.c mem_set_attr anchor missing"
+    mem_c = mem_c.replace(
+        at_anchor,
+        "  pm_lock(&g_memlock); MEM_SEQ_BEGIN(); split_at(a); split_at(a+s);\n"
+        "  for(int i=0;i<nblk;i++){ MemBlock* b=&blk[i]; if(b->addr>=a && b->addr+b->size<=a+s) b->attr=(b->attr&~mask)|(attr&mask); }\n"
+        "  merge(); MEM_SEQ_END(); pm_unlock(&g_memlock); return 0; }",
+        1,
+    )
+    heap_anchor = (
+        "    if(ok){\n"
+        "      int found=0;\n"
+        "      for(int i=0;i<nblk;i++) if(blk[i].addr+blk[i].size==HEAP_BASE+g_heap_size && blk[i].state==MS_NORMAL && g_heap_size){ blk[i].size+=add; found=1; break; }\n"
+        "      if(!found){ int i=0; while(i<nblk && blk[i].addr<HEAP_BASE+g_heap_size) i++; MemBlock b={HEAP_BASE+g_heap_size,add,MS_NORMAL,PERM_RW,0,0,0}; ins_at(i,b); }\n"
+        "      merge();\n"
+        "    }"
+    )
+    assert heap_anchor in mem_c, "mem.c mem_heap_set anchor missing"
+    mem_c = mem_c.replace(
+        heap_anchor,
+        "    if(ok){\n"
+        "      MEM_SEQ_BEGIN();\n"
+        "      int found=0;\n"
+        "      for(int i=0;i<nblk;i++) if(blk[i].addr+blk[i].size==HEAP_BASE+g_heap_size && blk[i].state==MS_NORMAL && g_heap_size){ blk[i].size+=add; found=1; break; }\n"
+        "      if(!found){ int i=0; while(i<nblk && blk[i].addr<HEAP_BASE+g_heap_size) i++; MemBlock b={HEAP_BASE+g_heap_size,add,MS_NORMAL,PERM_RW,0,0,0}; ins_at(i,b); }\n"
+        "      merge();\n"
+        "      MEM_SEQ_END();\n"
+        "    }",
+        1,
+    )
+    query_anchor = (
+        "void mem_query(u64 a, MemBlock* o){\n"
+        "  pm_lock(&g_memlock);\n"
+        "  if(a>=AS_SIZE){ o->addr=AS_SIZE; o->size=0-AS_SIZE; o->state=MS_INACCESSIBLE; o->perm=0; o->attr=o->ipc=o->dev=0; pm_unlock(&g_memlock); return; }\n"
+        "  /* blocks are sorted and don't overlap. find the last start <= a, its next block gives the same free gap as a\n"
+        "     full scan. the lock stays, map/unmap and permission changes can split or reallocate this array */\n"
+        "  int first=0,last=nblk;\n"
+        "  while(first<last){ int mid=first+(last-first)/2; if(blk[mid].addr<=a) first=mid+1; else last=mid; }\n"
+        "  u64 lo=0, hi=first<nblk?blk[first].addr:AS_SIZE;\n"
+        "  if(first){ MemBlock* b=&blk[first-1]; lo=b->addr+b->size;\n"
+        "    if(a<lo){ *o=*b; pm_unlock(&g_memlock); return; }}\n"
+        "  if(a<AS_BASE){ hi= hi<AS_BASE? hi : AS_BASE; o->addr=0; o->size=hi; o->state=MS_INACCESSIBLE; o->perm=0; o->attr=o->ipc=o->dev=0; pm_unlock(&g_memlock); return; }\n"
+        "  if(lo<AS_BASE) lo=AS_BASE;\n"
+        "  o->addr=lo; o->size=hi-lo; o->state=MS_FREE; o->perm=0; o->attr=o->ipc=o->dev=0;\n"
+        "  pm_unlock(&g_memlock); }"
+    )
+    assert query_anchor in mem_c, "mem.c mem_query anchor missing"
+    mem_c = mem_c.replace(
+        query_anchor,
+        "void mem_query(u64 a, MemBlock* o){\n"
+        "  if(a>=AS_SIZE){ o->addr=AS_SIZE; o->size=0-AS_SIZE; o->state=MS_INACCESSIBLE; o->perm=0; o->attr=o->ipc=o->dev=0; return; }\n"
+        "  for(;;){\n"
+        "    u32 s1=__atomic_load_n(&g_mem_seq, __ATOMIC_ACQUIRE);\n"
+        "    if(UNLIKELY(s1 & 1u)){ __builtin_ia32_pause(); continue; }\n"
+        "    int nb=__atomic_load_n(&nblk, __ATOMIC_RELAXED);\n"
+        "    if(nb<0) nb=0; else if(nb>MEM_MAX_BLK) nb=MEM_MAX_BLK;\n"
+        "    MemBlock res;\n"
+        "    int first=0, last=nb;\n"
+        "    while(first<last){ int mid=first+(last-first)/2; if(blk[mid].addr<=a) first=mid+1; else last=mid; }\n"
+        "    u64 lo=0, hi=(first<nb)? blk[first].addr : AS_SIZE;\n"
+        "    int hit=0;\n"
+        "    if(first){ MemBlock b=blk[first-1]; lo=b.addr+b.size; if(a<lo){ res=b; hit=1; } }\n"
+        "    if(!hit){\n"
+        "      if(a<AS_BASE){ hi=(hi<AS_BASE)? hi : AS_BASE; res.addr=0; res.size=hi; res.state=MS_INACCESSIBLE; res.perm=0; res.attr=res.ipc=res.dev=0; }\n"
+        "      else { if(lo<AS_BASE) lo=AS_BASE; res.addr=lo; res.size=hi-lo; res.state=MS_FREE; res.perm=0; res.attr=res.ipc=res.dev=0; }\n"
+        "    }\n"
+        "    __atomic_thread_fence(__ATOMIC_ACQUIRE);\n"
+        "    u32 s2=__atomic_load_n(&g_mem_seq, __ATOMIC_RELAXED);\n"
+        "    if(LIKELY(s1==s2)){ *o=res; return; }\n"
+        "  }\n"
+        "}",
+        1,
+    )
+    write_if_changed(staged_dir / "mem.c", mem_c)
+
     return staged_dir
 
 
