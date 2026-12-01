@@ -511,10 +511,10 @@ void orbitals_ps5_sample_hot_chunks(const char *out_path, int duration_ms) {
     assert smx_ev_anchor in svc_c, "svc_core.c smx_tick data_ev anchor missing"
     svc_c = svc_c.replace(
         smx_ev_anchor,
-        "      /* Honor Switch 2 notify_mode==2 threshold (notify_frames=1536) while always waking on underrun */\n"
+        "      /* Honor Switch 2 notify_mode==2 writable-frame threshold (PR #44: free >= notify_frames=1536) while always waking on underrun */\n"
         "      if(s->data_ev){\n"
         "        int sig = (got < SWR_AUDIO_FRAMES) || (s->notify_mode != 2) || !s->notify_frames || (s->notify_frames >= s->cap);\n"
-        "        if(!sig){ u32 r2=gr32(s->buf+64+4), w2=gr32(s->buf+4096+4); u32 f2=(r2<s->cap && w2<s->cap)? (w2>=r2? w2-r2 : w2+s->cap-r2) : 0; sig = (f2 <= s->notify_frames); }\n"
+        "        if(!sig){ u32 r2=gr32(s->buf+64+4), w2=gr32(s->buf+4096+4); if(r2<s->cap && w2<s->cap){ u32 f2=(w2>=r2? w2-r2 : w2+s->cap-r2); sig = (s->notify_frames <= (s->cap - 1u - f2)); } }\n"
         "        if(sig) kevent_signal(s->data_ev);\n"
         "      }",
         1,
@@ -524,6 +524,15 @@ void orbitals_ps5_sample_hot_chunks(const char *out_path, int duration_ms) {
     svc_c = svc_c.replace(
         aout_anchor,
         "static void aout_clock(void* arg){ (void)arg; plat_thread_high_priority(); for(;;){ aout_tick(); smx_tick(); plat_sleep_ns(2500000); } }",
+        1,
+    )
+    # Upstream PR #46 (2fff13e5): ContinuousAdjustmentTimePoint (17.0+) entries are 0x38 bytes with clock_source_id at +0x28
+    # (fixes save timestamps showing 01/01/1970 on PS5/PC).
+    time_anchor = "for(int k=0;k<2;k++){ u8* e=p+0xD8+k*0x48; memset(e,0,0x48); memcpy(e+0x18+8,g_clock_id,16); memcpy(e+0x30+8,g_clock_id,16); }"
+    assert time_anchor in svc_c, "svc_core.c ContinuousAdjustmentTimePoint anchor missing"
+    svc_c = svc_c.replace(
+        time_anchor,
+        "for(int k=0;k<2;k++){ u8* e=p+0xD8+k*0x38; memset(e,0,0x38); memcpy(e+0x28,g_clock_id,16); }",
         1,
     )
     write_if_changed(staged_dir / "svc_core.c", svc_c)
