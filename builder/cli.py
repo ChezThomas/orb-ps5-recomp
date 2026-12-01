@@ -337,10 +337,11 @@ def run_full_build(
         nx_dir = upstream_root / "tools" / "nxshader"
         kraken_dir = work_root / "kraken"
         kraken_dir.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [sys.executable, str(nx_dir / "nxs_kraken.py"), "--out", str(kraken_dir)],
-            check=True,
-        )
+        kraken_cmd = [sys.executable, str(nx_dir / "nxs_kraken.py"), "--out", str(kraken_dir)]
+        local_kraken = nx_dir / "kraken" / "kraken.cpp"
+        if local_kraken.is_file():
+            kraken_cmd += ["--source", str(local_kraken)]
+        subprocess.run(kraken_cmd, check=True)
         decoder = kraken_dir / ("ooz_kraken.dll" if os.name == "nt" else "libooz_kraken.so")
         nxs_cache = work_root / "nxs_cache"
         nxs_work = work_root / "nxs_work"
