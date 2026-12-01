@@ -163,3 +163,26 @@ def test_build_and_dry_deploy_ffpkg_shadowmountplus(tmp_path: Path) -> None:
     assert "/app0" in tree
     assert "/data/orbitals-ps5/" in tree
 
+
+def test_gui_blocks_build_without_cover_and_logo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    pyqt6 = pytest.importorskip("PyQt6.QtWidgets")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from builder.gui import PS5OrbitalsBuilderWindow
+
+    warnings: list[str] = []
+    monkeypatch.setattr(pyqt6.QMessageBox, "warning", lambda _p, _t, msg: warnings.append(msg))
+
+    app = pyqt6.QApplication.instance() or pyqt6.QApplication([])
+    win = PS5OrbitalsBuilderWindow(lang="es", auto_connect_modal=False)
+    win.game_edit.setText(str(tmp_path))
+    win._on_build(deploy_after=False)
+    assert win._worker is None
+    assert win.stack.currentIndex() == 1
+    assert any("Cover" in w and "Logo" in w for w in warnings)
+    assert not win.windowIcon().isNull()
+    win.close()
+    app.processEvents()
+
+

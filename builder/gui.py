@@ -307,8 +307,8 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "card_art_hint": "Auto-sized to exact PS5 dimensions (no manual margins or sliders needed).",
         "lbl_cover_url": "Cover / Icon URL (optional PNG/JPG)",
         "btn_fetch_url": "Fetch Image",
-        "lbl_cover_file": "Local Cover Image (PNG/JPG — auto-fitted to 512x512 & 4K BC7)",
-        "lbl_logo_file": "Local Logo / Icon Overlay (optional transparent PNG)",
+        "lbl_cover_file": "Local Cover Image (required — PNG/JPG auto-fitted to 512x512 & 4K BC7)",
+        "lbl_logo_file": "Local Logo / Icon Overlay (required — transparent PNG)",
         "btn_apply_art": "Apply PS5 Artwork",
         "card_tree_title": "Exact PS5 Folder Structure",
         "card_tree_hint": "Target layout for the selected PS5 storage drive.",
@@ -330,6 +330,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "err_no_game": "Select a decrypted .nsp / .nup or extracted game folder first.",
         "err_no_ip": "Enter your PS5 Local IP first.",
         "err_no_art": "Select a cover image (or fetch one from URL) first.",
+        "err_need_cover_logo": "Both Cover and Logo images are required before building. Select both in tab '2. PS5 Layout & Art'.",
     },
     "es": {
         "window_title": f"PS5 Orb Builder — {TITLE_ID} (v{__version__})",
@@ -387,8 +388,8 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "card_art_hint": "Ajuste automático a las medidas exactas de PS5 (sin editar márgenes ni zoom).",
         "lbl_cover_url": "URL de Cover / Icono (PNG/JPG opcional)",
         "btn_fetch_url": "Descargar",
-        "lbl_cover_file": "Imagen de Portada local (PNG/JPG — ajuste automático 512x512 y 4K BC7)",
-        "lbl_logo_file": "Logo / Icono transparente local (PNG opcional)",
+        "lbl_cover_file": "Imagen de Portada local (obligatorio — PNG/JPG ajuste automático 512x512 y 4K BC7)",
+        "lbl_logo_file": "Logo / Icono transparente local (obligatorio — PNG)",
         "btn_apply_art": "Aplicar Arte PS5",
         "card_tree_title": "Estructura Exacta en PS5",
         "card_tree_hint": "Árbol de carpetas para el disco seleccionado en tu PS5.",
@@ -410,6 +411,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "err_no_game": "Selecciona primero un archivo .nsp / .nup desencriptado o una carpeta del juego.",
         "err_no_ip": "Escribe primero la IP local de tu PS5.",
         "err_no_art": "Selecciona primero una imagen de portada (o descárgala por URL).",
+        "err_need_cover_logo": "Debes seleccionar Portada (Cover) y Logo PNG antes de compilar. Elígelos en la pestaña '2. Layout PS5 y Arte de Portada'.",
     },
 }
 
@@ -529,7 +531,7 @@ def format_ps5_structure_tree(
 
 def _build_qt_classes() -> Any:
     from PyQt6.QtCore import QPointF, Qt, QThread, QTimer, pyqtSignal
-    from PyQt6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
+    from PyQt6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -779,6 +781,7 @@ def _build_qt_classes() -> Any:
 
             self.setMinimumSize(1240, 760)
             self.resize(1340, 820)
+            self.setWindowIcon(QIcon(StarburstLogo(128).grab()))
             self._build_ui()
             self._apply_lang()
             self._refresh_tree()
@@ -1588,12 +1591,17 @@ def _build_qt_classes() -> Any:
             if not game_txt:
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_game"])
                 return
+            cover_txt = self.cover_edit.text().strip()
+            logo_txt = self.logo_edit.text().strip()
+            if not (cover_txt and Path(cover_txt).is_file() and logo_txt and Path(logo_txt).is_file()):
+                self._select_page(1)
+                self._log(f"[warn] {UI_STRINGS[self._lang]['err_need_cover_logo']}")
+                QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_need_cover_logo"])
+                return
             if deploy_after and not self.ip_edit.text().strip():
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_ip"])
                 return
             title_dir, shader_dir = self._bundle_paths()
-            cover_txt = self.cover_edit.text().strip()
-            logo_txt = self.logo_edit.text().strip()
             self._set_busy(True)
             self._log(f"[build] Starting PS5 build -> {title_dir} (shaders={self.chk_pretranslate.isChecked()})...")
 

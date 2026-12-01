@@ -163,12 +163,45 @@ Categories=Utility;Development;
 
 
 def _write_icon(appdir: Path) -> Path:
-    with tempfile.TemporaryDirectory() as tmp:
-        art = generate_orbitals_artwork(Path(tmp))
-        icon_dst = appdir / f"{APP_NAME}.png"
-        shutil.copy2(art["icon0.png"], icon_dst)
-        shutil.copy2(art["icon0.png"], appdir / ".DirIcon")
-        return icon_dst
+    """Render the Retro-Anime crimson starburst badge (matching StarburstLogo in builder/gui.py)."""
+    from PIL import Image, ImageDraw
+
+    size = 512
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    cx = cy = size / 2.0
+    # Cosmic indigo circular badge with ice-blue rim
+    r_bg = size * 0.45
+    draw.ellipse(
+        (cx - r_bg, cy - r_bg, cx + r_bg, cy + r_bg),
+        fill=(10, 24, 42, 255),
+        outline=(118, 200, 255, 255),
+        width=18,
+    )
+    # 4-point crimson starburst
+    r_out = size * 0.34
+    r_in = size * 0.105
+    pts = [
+        (cx, cy - r_out),
+        (cx + r_in, cy - r_in),
+        (cx + r_out, cy),
+        (cx + r_in, cy + r_in),
+        (cx, cy + r_out),
+        (cx - r_in, cy + r_in),
+        (cx - r_out, cy),
+        (cx - r_in, cy - r_in),
+    ]
+    draw.polygon(pts, fill=(238, 64, 48, 255))
+    # Warm cream star core
+    r_core = size * 0.068
+    draw.ellipse(
+        (cx - r_core, cy - r_core, cx + r_core, cy + r_core),
+        fill=(255, 244, 230, 255),
+    )
+    icon_dst = appdir / f"{APP_NAME}.png"
+    img.resize((256, 256), Image.Resampling.LANCZOS).save(icon_dst, format="PNG")
+    shutil.copy2(icon_dst, appdir / ".DirIcon")
+    return icon_dst
 
 
 def stage_appdir(
