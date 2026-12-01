@@ -64,10 +64,10 @@ static _Atomic int g_sel = 0;
 static _Atomic int g_cfg_inited = 0;
 static _Atomic int g_cfg_upscale = 2;     /* 0=Standard, 2=Sharp CAS, 3=FSR1 EASU */
 static _Atomic int g_cfg_sharp_pct = 50;  /* 0..100 */
-static _Atomic int g_cfg_fps_cap = 30;    /* 30 or 60 */
-static _Atomic int g_cfg_scene_res = 720; /* 0=GAME, 540, 720, 900, 1080 */
-static _Atomic int g_cfg_framegen = 0;    /* 0=OFF, 1=2x FLOW */
-static _Atomic int g_cfg_dynres = 1;      /* 0 or 1 */
+static _Atomic int g_cfg_fps_cap = 30;     /* 30 or 60 */
+static _Atomic int g_cfg_scene_res = 1080; /* 0=GAME, 540, 720, 900, 1080, 1440, 2160 */
+static _Atomic int g_cfg_framegen = 1;     /* 0=OFF, 1=2x FLOW */
+static _Atomic int g_cfg_dynres = 0;       /* 0 or 1 */
 static _Atomic int g_cfg_dirty_vk = 0;
 static _Atomic uint64_t g_saved_toast_until_ns = 0;
 
@@ -122,9 +122,14 @@ static void load_ini_defaults_once(void) {
         if (!strcasecmp(k, "ue_fps")) {
             int fv = atoi(v);
             atomic_store(&g_cfg_fps_cap, (fv >= 60) ? 60 : 30);
+        } else if (!strcasecmp(k, "display_resolution")) {
+            int dr = atoi(v);
+            if (dr == 1440 || dr == 2160)
+                atomic_store(&g_cfg_scene_res, dr);
         } else if (!strcasecmp(k, "scene_resolution")) {
             int sr = atoi(v);
-            if (sr == 0 || sr == 540 || sr == 720 || sr == 900 || sr == 1080)
+            if (atomic_load(&g_cfg_scene_res) <= 1080 &&
+                (sr == 0 || sr == 540 || sr == 720 || sr == 900 || sr == 1080))
                 atomic_store(&g_cfg_scene_res, sr);
         } else if (!strcasecmp(k, "ps5_framegen")) {
             if (!env_fg || !*env_fg) atomic_store(&g_cfg_framegen, atoi(v) ? 1 : 0);
@@ -154,7 +159,9 @@ static void save_orbitals_ini(uint64_t now_ns) {
     const char *path = ORBITALS_PS5_DATA_ROOT "/Orbitals.ini";
     const char *tmp = ORBITALS_PS5_DATA_ROOT "/Orbitals.ini.tmp";
     int fps = atomic_load(&g_cfg_fps_cap);
-    int sres = atomic_load(&g_cfg_scene_res);
+    int res_choice = atomic_load(&g_cfg_scene_res);
+    int disp_res = (res_choice == 1440 || res_choice == 2160) ? res_choice : 0;
+    int sres = (res_choice > 1080) ? 1080 : res_choice;
     int fg = atomic_load(&g_cfg_framegen);
     int dyn = atomic_load(&g_cfg_dynres);
     int up = atomic_load(&g_cfg_upscale);
@@ -164,7 +171,7 @@ static void save_orbitals_ini(uint64_t now_ns) {
     /* Preserve any other lines from existing Orbitals.ini, updating managed keys */
     char out[8192];
     size_t pos = 0;
-    int seen_fps = 0, seen_sres = 0, seen_fg = 0, seen_dyn = 0, seen_up = 0, seen_sh = 0;
+    int seen_fps = 0, seen_sres = 0, seen_dres = 0, seen_fg = 0, seen_dyn = 0, seen_up = 0, seen_sh = 0;
     FILE *in = fopen(path, "r");
     if (in) {
         char line[256];
@@ -182,6 +189,11 @@ static void save_orbitals_ini(uint64_t now_ns) {
                 if (!strcasecmp(k, "ue_fps")) {
                     pos += (size_t)snprintf(out + pos, sizeof out - pos, "ue_fps=%d\n", fps);
                     seen_fps = 1;
+                    continue;
+                }
+                if (!strcasecmp(k, "display_resolution")) {
+                    pos += (size_t)snprintf(out + pos, sizeof out - pos, "display_resolution=%d\n", disp_res);
+                    seen_dres = 1;
                     continue;
                 }
                 if (!strcasecmp(k, "scene_resolution")) {
@@ -217,6 +229,7 @@ static void save_orbitals_ini(uint64_t now_ns) {
         fclose(in);
     }
     if (!seen_fps  && pos + 32 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "ue_fps=%d\n", fps);
+    if (!seen_dres && pos + 36 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "display_resolution=%d\n", disp_res);
     if (!seen_sres && pos + 32 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "scene_resolution=%d\n", sres);
     if (!seen_fg   && pos + 32 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "ps5_framegen=%d\n", fg);
     if (!seen_dyn  && pos + 40 < sizeof out) pos += (size_t)snprintf(out + pos, sizeof out - pos, "game_dynamic_resolution=%d\n", dyn);
@@ -351,15 +364,15 @@ int orbitals_hud_update_pad(uint32_t p1_btns, int p1_conn, uint32_t p2_btns, int
                                          : "[orbitals-hud] FRAMEGEN -> OFF\n");
                     break;
                 }
-                case 1: { /* 3D Scene Resolution (LIVE via orbitals_scene_request) */
-                    static const int res_opts[5] = { 0, 540, 720, 900, 1080 };
+                case 1: { /* Resolution (540..1080 live; 1440p/2160p on restart) */
+                    static const int res_opts[7] = { 0, 540, 720, 900, 1080, 1440, 2160 };
                     int cur = atomic_load(&g_cfg_scene_res);
-                    int idx = 2;
-                    for (int k = 0; k < 5; ++k) if (res_opts[k] == cur) { idx = k; break; }
-                    idx = (idx + 5 + dir) % 5;
+                    int idx = 4;
+                    for (int k = 0; k < 7; ++k) if (res_opts[k] == cur) { idx = k; break; }
+                    idx = (idx + 7 + dir) % 7;
                     int nr = res_opts[idx];
                     atomic_store(&g_cfg_scene_res, nr);
-                    if (orbitals_scene_request) orbitals_scene_request(nr);
+                    if (orbitals_scene_request) orbitals_scene_request((nr > 1080) ? 1080 : nr);
                     break;
                 }
                 case 2: { /* Upscaler (0=STD, 2=SHARP, 3=FSR1) */

@@ -60,15 +60,19 @@ def write_icon0(sce_sys: Path, cover: Path | None, logo: Path | None) -> Path:
 
 
 def write_orbitals_ini(out_path: Path, *, resolution: str = "1080", ue_fps: int = 30) -> Path:
+    res_int = int(resolution) if str(resolution).isdigit() else 1080
+    disp_res = res_int if res_int in (1440, 2160) else 0
+    scene_res = 1080 if res_int >= 1080 else res_int
     text = (
         "; Orbitals PS5-Port (PPSA99201) — PlayStation 5 default configuration\n"
         "docked=1\n"
+        f"display_resolution={disp_res}\n"
         "renderer=vulkan\n"
         "button_layout=playstation\n"
         "button_accept_bottom=1\n"
         f"ue_fps={ue_fps}\n"
         "fps_limit=1\n"
-        f"scene_resolution={resolution}\n"
+        f"scene_resolution={scene_res}\n"
         "ps5_framegen=1\n"
         "lsfg=0\n"
         "audio_slowdown=0\n"

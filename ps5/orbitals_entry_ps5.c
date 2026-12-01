@@ -97,7 +97,22 @@ int main(int argc, char **argv) {
         setenv("NXRT_SHADER_CACHE", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/cache", 0);
     }
     setenv("NXRT_VK_CACHE_DIR", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/vk", 0);
-    setenv("ORBITALS_PS5_RES", "1920x1080", 0);
+    {
+        const char *res_env = "1920x1080";
+        FILE *ifp = fopen(ORBITALS_PS5_DATA_ROOT "/Orbitals.ini", "r");
+        if (ifp) {
+            char ln[256];
+            while (fgets(ln, sizeof ln, ifp)) {
+                int dr = 0;
+                if (sscanf(ln, " display_resolution = %d", &dr) == 1) {
+                    if (dr == 1440) res_env = "2560x1440";
+                    else if (dr == 2160) res_env = "3840x2160";
+                }
+            }
+            fclose(ifp);
+        }
+        setenv("ORBITALS_PS5_RES", res_env, 0);
+    }
 
     orbitals_ps5_klog("[orbitals-ps5] === Orbitals PS5-Port (PPSA99201) boot ===\n");
     {
