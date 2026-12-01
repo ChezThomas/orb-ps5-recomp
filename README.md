@@ -1,126 +1,123 @@
 # Orbitals PS5-Port (`PPSA99201`)
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
-[![Upstream: SwitchRecomp / OrbitalsPCRecomp](https://img.shields.io/badge/Upstream-SwitchRecomp%20%2F%20OrbitalsPCRecomp-purple.svg)](NOTICE.txt)
 [![Target: PlayStation 5 (RADV NAVI21)](https://img.shields.io/badge/Target-PS5%20Fat%2FSlim%20(RADV%20NAVI21)-00439C.svg)](docs/ps5_vk_caps.json)
 [![Format: ShadowMountPlus .ffpkg (UFS2)](https://img.shields.io/badge/Format-ShadowMountPlus%20.ffpkg%20(UFS2)-36c98e.svg)](builder/ffpkg.py)
 
-> **ES:** Port nativo no oficial de ***Orbitals*** (Nintendo Switch 2) para **PlayStation 5 (Fat / Slim / Pro)** mediante recompilación estática AArch64→C + Vulkan 1.3 (`RADV NAVI21`), construido sobre **[OrbitalsPCRecomp (Liftoff)](https://github.com/Dimi-Sama/OrbitalsPCRecomp)** y **[SwitchRecomp by MZ Labs](NOTICE.txt)**. **100% autocontenido y offline** (solo requiere el PS5 SDK local y tu propia copia legal desencriptada del juego). **Este repositorio NO incluye archivos del juego, claves, shaders compilados ni portadas con derechos de autor.**
->
-> **EN:** Unofficial native static recompilation port of ***Orbitals*** (Nintendo Switch 2) for **PlayStation 5 (Fat / Slim / Pro)** using AArch64→C + Vulkan 1.3 (`RADV NAVI21`), built on **[OrbitalsPCRecomp (Liftoff)](https://github.com/Dimi-Sama/OrbitalsPCRecomp)** and **[SwitchRecomp by MZ Labs](NOTICE.txt)**. **100% self-contained and offline** (requires only the local PS5 SDK and your own legally obtained decrypted game copy). **This repository contains ZERO game files, keys, pre-translated shaders, or copyrighted artwork.**
+> Unofficial native static recompilation port of ***Orbitals*** (Nintendo Switch 2) for **PlayStation 5 (Fat / Slim / Pro)** using AArch64→C static recompilation + Vulkan 1.3 (`RADV NAVI21`), built on **[OrbitalsPCRecomp](https://github.com/Dimi-Sama/OrbitalsPCRecomp)** and **SwitchRecomp**. **100% self-contained and offline** — requires only a local PS5 SDK and your own legally obtained decrypted copy of the game. **This repository contains ZERO game files, keys, pre-translated shaders, or copyrighted artwork.**
 
 ---
 
-## Rendimiento Medido en PS5 / Measured PS5 Performance
+## Performance on PS5
 
-- **1080p Nativo · `30.00 FPS` bloqueados (`60.0 FG2X` con Frame Generation óptico 2×)** en 1P, cinemáticas y 2P pantalla dividida (`p50 = 33.33 ms`, GPU `~8.5 ms/frame`).
-- **`-Os` Zen 2 I-Cache + `28,175` hints AOT (`ps5/Orbitals.hints`):** elimina stalls de caché de instrucciones y caídas al intérprete en el hilo principal de Unreal Engine 5.
-- **`mem_query()` lock-free con seqlock:** elimina el 64.9% de contención en `libkernel` en modo 2P.
-- **Zero-Copy UMA + GPU Writeback Diff + `23,134` shaders pre-traducidos offline:** cero compilación de shaders en tiempo real y cero *stutter*.
+- **Native 1080p · Locked `30.00 FPS` (`60.0 FG2X` with 2× optical-flow Frame Generation)** in 1P, cutscenes, and 2P split-screen (`p50 = 33.33 ms`, GPU `~8.5 ms/frame`).
+- **`-Os` Zen 2 I-Cache + `28,175` AOT Hints (`ps5/Orbitals.hints`):** eliminates instruction-cache stalls and interpreter fallbacks on the main Unreal Engine 5 thread.
+- **Lock-free seqlock `mem_query()`:** eliminates `libkernel` mutex contention in 2P split-screen.
+- **Zero-Copy UMA + GPU Writeback Diff + `23,134` Pre-Translated Offline Shaders:** zero runtime shader compilation stutter.
 
 ---
 
-## Características Principales / Key Features
+## Key Features
 
-| Subsistema / Subsystem | Implementación PS5 / PS5 Implementation |
+| Subsystem | PS5 Implementation |
 |---|---|
-| **All-in-One `.ffpkg` (ShadowMountPlus)** | Empaquetado en un único archivo FreeBSD UFS2 (`PPSA99201.ffpkg`) vía **`tools/ufs2tool/UFS2Tool.dll`** (BSD-2-Clause incluido). Montado en solo lectura como `/app0` (`eboot.bin`, `sce_module/`, `sce_sys/`, `exefs/`, `romfs/`, `ent_table.bin`, `orbitals_shaders.pack`, plantilla `Orbitals.ini`), mientras `/data/orbitals-ps5/` mantiene `saves/`, `radv-shader-cache/`, `logs/` y `Orbitals.ini` escribibles. **100% retrocompatible con instalación en carpeta suelta.** |
-| **Desktop Builder GUI & AppImage** | App de escritorio **PS5 Orb Builder** en PyQt6 con estética *Retro-Anime Cosmic HUD* y paquete Linux portable **`PS5OrbitalsBuilder-v0.1.0-linux-x64.AppImage`** (~4 MiB). Bilingüe **ES / EN**, modal de conexión FTP a PS5 con **auto-detección de almacenamiento** (Interno `/data`, M.2 NVMe `/mnt/ext1`, USB `/mnt/usb0`), vista previa en vivo del árbol PS5 y despliegue FTP **save-safe**. |
-| **100% Autocontenido y Offline** | Incluye en el repo (y dentro del AppImage) el subset mínimo de SwitchRecomp (`third_party/upstream/`), extractor `.nup` (`launcher/nup.py`), traductor offline de shaders (`tools/nxshader/`), decodificador Kraken (`kraken.cpp` verificado por SHA-256) y empaquetador UFS2 (`tools/ufs2tool/`). **Única dependencia externa: `third_party/ps5-sdk`.** |
-| **Entrada Desencriptada Únicamente** | Acepta directamente archivos desencriptados **`.nup`**, **`.nsp`** o carpetas extraídas con `exefs/` + `romfs/` (sin `.xci` ni `prod.keys`). |
-| **Arte 4K PS5 Auto-Ajustado** | Genera automáticamente `icon0.png` (512×512), `pic0.dds` y `pic1.dds` (3840×2160 `DX10 BC7_UNORM`) y `param.json` (`PPSA99201`) a partir de tu portada local o URL + logo PNG opcional. |
-| **Código Recompilado Estático** | Enlace estático sin `dlopen` (`swr_module_static`), `CODE_BASE = 0x40000000` (`1 GiB`), descarga de tabla `ent_table.bin` (`30 MiB`, 3.93M entradas) fuera de `eboot.bin` (`-85.7 MiB`). |
-| **Memoria Virtual & Gráficos PS5** | `sceKernelReserveVirtualRange` + DMEM 64 KiB *demand-commit* + páginas nativas de 16 KiB (`ps5/orbitals_vm_ps5.c`). Capa NVN2 → Vulkan 1.3 (`libnvn_ps5.a`) enlazada a `libvulkan_radeon.ps5.a` (`RADV NAVI21`) + `VK_KHR_display` (`1080p` / `1440p` / `4K`). |
-| **Mandos, Audio y Saves por Usuario** | DualSense 1P/2P (`libScePad`), giroscopio SixAxis, vibración, iconos nativos PlayStation (`button_layout=playstation`). Audio `libSceAudioOut` 48 kHz estéreo lock-free (`ps5/orbitals_audio_ps5.c`). Partidas guardadas aisladas automáticamente por perfil de PS5 (`sceUserServiceGetInitialUser` → `/data/orbitals-ps5/saves/u_<uid>/`). |
+| **All-in-One `.ffpkg` (ShadowMountPlus)** | Packs the entire read-only title into a single FreeBSD UFS2 image (`PPSA99201.ffpkg`) using bundled **`tools/ufs2tool/UFS2Tool.dll`** (BSD-2-Clause). Mounted read-only at `/app0` (`eboot.bin`, `sce_module/`, `sce_sys/`, `exefs/`, `romfs/`, `ent_table.bin`, `orbitals_shaders.pack`, and default `Orbitals.ini`), while `/data/orbitals-ps5/` keeps `saves/`, `radv-shader-cache/`, `logs/`, and `Orbitals.ini` writable. **100% backward-compatible with loose-folder installs.** |
+| **Desktop Builder GUI & AppImage** | PyQt6 **PS5 Orb Builder** with a *Retro-Anime Cosmic HUD* theme and portable Linux **`PS5OrbitalsBuilder-v0.1.0-linux-x64.AppImage`** (~4 MiB). Bilingual **EN / ES** UI, startup PS5 FTP connection modal with **automatic storage detection** (Internal `/data`, M.2 NVMe `/mnt/ext1`, USB `/mnt/usb0`), live PS5 layout preview, and **save-safe** FTP deployment. |
+| **100% Self-Contained & Offline** | Bundles the minimal SwitchRecomp subset (`third_party/upstream/`), `.nup` extractor (`launcher/nup.py`), offline shader translator (`tools/nxshader/`), SHA-256 verified Kraken decoder (`kraken.cpp`), and UFS2 packager (`tools/ufs2tool/`) inside both the repo and the AppImage. **Only external dependency: `third_party/ps5-sdk`.** |
+| **Decrypted Input Only** | Accepts decrypted **`.nup`**, **`.nsp`**, or extracted `exefs/` + `romfs/` folders directly (no `.xci` or `prod.keys` required). |
+| **Auto-Sized 4K PS5 Artwork** | Automatically generates `icon0.png` (512×512), `pic0.dds` & `pic1.dds` (3840×2160 `DX10 BC7_UNORM`), and `param.json` (`PPSA99201`) from any local cover image or URL plus an optional PNG logo. |
+| **Static Recompiled Binary** | Fully static link without `dlopen` (`swr_module_static`), `CODE_BASE = 0x40000000` (`1 GiB`), and offloaded `ent_table.bin` (`30 MiB`, 3.93M entries) keeping `eboot.bin` lean (`-85.7 MiB`). |
+| **PS5 Virtual Memory & Graphics** | `sceKernelReserveVirtualRange` + 64 KiB DMEM demand-commit with native 16 KiB pages (`ps5/orbitals_vm_ps5.c`). Static NVN2 → Vulkan 1.3 (`libnvn_ps5.a`) linked against `libvulkan_radeon.ps5.a` (`RADV NAVI21`) + `VK_KHR_display` (`1080p` / `1440p` / `4K`). |
+| **Controllers, Audio & Per-User Saves** | DualSense 1P/2P (`libScePad`), SixAxis gyro, dual-motor rumble, native PlayStation button prompts (`button_layout=playstation`). Lock-free 48 kHz stereo `libSceAudioOut` (`ps5/orbitals_audio_ps5.c`). Automatic per-user PS5 save isolation (`sceUserServiceGetInitialUser` → `/data/orbitals-ps5/saves/u_<uid>/`). |
 
 ---
 
-## Estructura en PS5 / PS5 Storage Layout
+## PS5 Storage Layout
 
-### Modo Recomendado: All-in-One `.ffpkg` (ShadowMountPlus)
+### Recommended: All-in-One `.ffpkg` (ShadowMountPlus)
 
 ```text
-<storage>/homebrew/PPSA99201.ffpkg      (Imagen UFS2 montada como /app0 en solo lectura)
-  ├── eboot.bin                         (FSELF firmado -Os + 28,175 hints AOT)
+<storage>/homebrew/PPSA99201.ffpkg      (UFS2 image mounted read-only at /app0)
+  ├── eboot.bin                         (Signed FSELF -Os + 28,175 AOT hints)
   ├── sce_module/libc.prx
   ├── sce_sys/                          (param.json, icon0.png, pic0.dds, pic1.dds)
-  ├── Orbitals.ini                      (plantilla inicial 1080p + 60 FG2X)
+  ├── Orbitals.ini                      (default 1080p + 60 FG2X seed)
   ├── Orbitals_data/
-  │   ├── ent_table.bin                 (3.93M entry points en DMEM)
-  │   ├── exefs/                        (binarios desencriptados del juego)
-  │   └── romfs/                        (recursos del juego ~9.6 GiB)
+  │   ├── ent_table.bin                 (3.93M entry-point table in DMEM)
+  │   ├── exefs/                        (decrypted game binaries)
+  │   └── romfs/                        (game assets ~9.6 GiB)
   └── Orbitals_nvn/cache/
-      └── orbitals_shaders.pack         (23,134 shaders pre-traducidos)
+      └── orbitals_shaders.pack         (23,134 pre-translated shaders)
 
-/data/orbitals-ps5/                     (datos escribibles en la PS5)
-  ├── Orbitals.ini                      (copiado desde /app0 en el primer arranque)
-  ├── Orbitals_nvn/vk/                  (pipelines Vulkan / RADV)
-  ├── radv-shader-cache/                (caché ISA persistente RADV NAVI21)
-  ├── saves/                            [PROTEGIDO — nunca se sobrescribe, por usuario PS5]
-  └── logs/                             (telemetría y capturas)
+/data/orbitals-ps5/                     (writable runtime data on PS5)
+  ├── Orbitals.ini                      (seeded from /app0 on first launch)
+  ├── Orbitals_nvn/vk/                  (Vulkan / RADV pipeline manifests)
+  ├── radv-shader-cache/                (persistent RADV NAVI21 ISA cache)
+  ├── saves/                            [PROTECTED — never overwritten, per-user PS5 saves]
+  └── logs/                             (telemetry & snapshots)
 ```
 
-*(Si desmarcas `.ffpkg` en el Builder, el modo carpeta suelta despliega `<storage>/homebrew/PPSA99201/` + `<storage>/orbitals-ps5/` de forma totalmente retrocompatible.)*
+*(Unchecking `.ffpkg` in the Builder deploys the classic loose-folder layout `<storage>/homebrew/PPSA99201/` + `<storage>/orbitals-ps5/` with full backward compatibility.)*
 
 ---
 
-## Inicio Rápido con AppImage (Recomendado) / Quick Start with AppImage
+## Quick Start with AppImage (Recommended)
 
-### Requisitos en Linux / Linux Host Requirements
+### Linux Host Requirements
 - **PS5 Homebrew SDK** (`clang`, `ld.lld`, `llvm-nm`, `ps5-native-tool`, `libvulkan_radeon.ps5.a`, `libps5platform.a`).
-- **`python3`**, **`PyQt6`**, **`Pillow`**, **`g++`** (para compilar `libooz_kraken.so`), **`glslang` / `spirv-val` / `spirv-opt`**, y **`.NET 10` (`dotnet`)** (para `nxshader` y `UFS2Tool.dll`).
-- Tu propia copia legal desencriptada de *Orbitals* (`.nup`, `.nsp` o carpeta `exefs/` + `romfs/`).
+- **`python3`**, **`PyQt6`**, **`Pillow`**, **`g++`** (for building `libooz_kraken.so`), **`glslang` / `spirv-val` / `spirv-opt`**, and **`.NET 10` (`dotnet`)** (for `nxshader` and `UFS2Tool.dll`).
+- Your own legally obtained decrypted copy of *Orbitals* (`.nup`, `.nsp`, or `exefs/` + `romfs/` folder).
 
-### 1. Clonar, vincular el PS5 SDK y generar el AppImage
+### 1. Clone, Stage the PS5 SDK, and Build the AppImage
 
 ```bash
-git clone -b feat/ffpkg-shadowmountplus https://gitea.mxlit.com:30008/sojeda/orbitals-ps5-recomp.git
+git clone -b feat/ffpkg-shadowmountplus <REPO_URL>
 cd orbitals-ps5-recomp
 
-# Vincular tu PS5 SDK local (única dependencia externa)
-python3 scripts/setup_ps5_sdk.py --sdk-src /ruta/a/tu/ps5-kit
+# Stage your local PS5 SDK (only external dependency)
+python3 scripts/setup_ps5_sdk.py --sdk-src /path/to/ps5-kit
 
-# Construir el AppImage autocontenido (~4 MiB)
+# Build the self-contained AppImage (~4 MiB)
 python3 scripts/make_appimage.py
 
-# Abrir la interfaz gráfica PS5 Orb Builder
+# Launch PS5 Orb Builder GUI
 ./out/PS5OrbitalsBuilder-v0.1.0-linux-x64.AppImage
 ```
 
-> **Tip:** Si ejecutas el AppImage fuera de la carpeta del repositorio, pásale la ruta del SDK con `ORBITALS_PS5_SDK_SRC=/ruta/a/tu/ps5-kit ./PS5OrbitalsBuilder-v0.1.0-linux-x64.AppImage`.
+> **Tip:** When running the AppImage outside the repo folder, point it to your SDK via `ORBITALS_PS5_SDK_SRC=/path/to/ps5-kit ./PS5OrbitalsBuilder-v0.1.0-linux-x64.AppImage`.
 
-### 2. Flujo dentro de PS5 Orb Builder
-1. **Conectar a PS5:** Inicia `ftpsrv` en tu PS5, ingresa IP + puerto (`2121`) y elige el almacenamiento destino (`/data`, `/mnt/ext1` M.2 NVMe o `/mnt/usb0`).
-2. **Pestaña `△ 1. Compilar y Shaders`:** Selecciona tu archivo `.nup` / `.nsp` / carpeta, deja marcados **Pre-traducir los 23,134 shaders** y **Empaquetar como `.ffpkg` UFS2 para ShadowMountPlus**.
-3. **Pestaña `□ 2. Estructura PS5 y Arte`:** Selecciona tu portada (local o por URL) y logo PNG opcional.
-4. **Clic en `⚡ Compilar y Subir a PS5`:** Extrae, recompila (`-Os` + 28,175 hints AOT), firma `eboot.bin`, genera arte 4K BC7, pre-traduce los 23,134 shaders offline, empaqueta `PPSA99201.ffpkg` y lo sube por FTP a `<storage>/homebrew/PPSA99201.ffpkg`.
-5. **En tu PS5:** Monta `PPSA99201.ffpkg` con **ShadowMountPlus** y juega.
+### 2. Inside PS5 Orb Builder
+1. **Connect to PS5:** Start `ftpsrv` on your PS5, enter its local IP + port (`2121`), and select your target drive (`/data`, `/mnt/ext1` M.2 NVMe, or `/mnt/usb0`).
+2. **Tab `△ 1. Build & Shaders`:** Select your decrypted `.nup` / `.nsp` / game folder and keep **Pre-translate all 23,134 shaders** and **Package as All-in-One UFS2 `.ffpkg` for ShadowMountPlus** checked.
+3. **Tab `□ 2. PS5 Layout & Art`:** Pick a local Cover image (or fetch from URL) and optional PNG Logo.
+4. **Click `⚡ Build & Deploy to PS5`:** Extracts the game, recompiles (`-Os` + 28,175 AOT hints), links and signs `eboot.bin`, generates 4K BC7 artwork, pre-translates all 23,134 shaders offline, packs `PPSA99201.ffpkg`, and uploads it via FTP to `<storage>/homebrew/PPSA99201.ffpkg`.
+5. **On PS5:** Mount `PPSA99201.ffpkg` with **ShadowMountPlus** and launch.
 
 ---
 
-## Uso por Línea de Comandos (CLI) / Command-Line Usage
+## Command-Line Usage (CLI)
 
 ```bash
-# Verificar entorno / Verify environment
-./out/PS5OrbitalsBuilder-v0.1.0-linux-x64.AppImage --check --lang es
+# Check environment readiness
+./out/PS5OrbitalsBuilder-v0.1.0-linux-x64.AppImage --check --lang en
 
-# Compilar todo desde cero + pre-traducir shaders + empaquetar PPSA99201.ffpkg
+# Full build from scratch + offline shader pre-translation + .ffpkg packaging
 python3 -m builder.cli --build \
-  --game-dir /ruta/a/tu/Orbitals.nup \
+  --game-dir /path/to/Orbitals.nup \
   --build-shaders \
   --pack-ffpkg \
-  --cover-image /ruta/a/cover.jpg \
-  --logo-image /ruta/a/logo.png \
+  --cover-image /path/to/cover.jpg \
+  --logo-image /path/to/logo.png \
   --jobs 8
 
-# Subir únicamente el .ffpkg a tu PS5 (save-safe)
+# Deploy only the .ffpkg to PS5 (save-safe)
 python3 -m builder.cli --pack-ffpkg \
   --deploy-ftp 10.0.0.195 --ftp-port 2121 --storage-root /mnt/ext1
 ```
 
 ---
 
-## Pruebas y Verificación / Tests
+## Tests
 
 ```bash
 QT_QPA_PLATFORM=offscreen python3 -m pytest -q
@@ -128,17 +125,9 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest -q
 
 ---
 
-## Documentación y Reglas / Documentation
+## License & Legal Notices
 
-- [docs/GOLDEN_RULE.es.md](docs/GOLDEN_RULE.es.md) · [docs/GOLDEN_RULE.md](docs/GOLDEN_RULE.md) — Regla de Oro, arquitectura PS5 y matriz multi-escenario (ES / EN)
-- [docs/ps5_vk_caps.json](docs/ps5_vk_caps.json) — Capacidades Vulkan reales medidas en PS5 Fat/Slim (`RADV NAVI21`)
-- [CREDITS.md](CREDITS.md) · [NOTICE.txt](NOTICE.txt) · [LICENSE](LICENSE)
-
----
-
-## Licencia y Avisos Legales / License & Legal Notices
-
-- La capa nativa PS5, el Builder GUI/AppImage y los scripts propios de este repositorio están licenciados bajo **`GPL-3.0-or-later`** ([LICENSE](LICENSE)).
-- El recompilador, el runtime y la capa NVN upstream de **[OrbitalsPCRecomp](https://github.com/Dimi-Sama/OrbitalsPCRecomp)** / **SwitchRecomp by MZ Labs** se utilizan bajo **GNU AGPL v3.0** respetando íntegramente los términos de atribución de [NOTICE.txt](NOTICE.txt) (incluyendo la pantalla de inicio `"SwitchRECOMP (c) 2026 MZ Labs"`).
-- **`tools/ufs2tool/`** (`SvenGDK/UFS2Tool`) se distribuye bajo licencia **BSD-2-Clause** ([tools/ufs2tool/LICENSE](tools/ufs2tool/LICENSE)).
-- *Orbitals* es propiedad de **Shapefarm Inc.** y **Kepler Interactive Limited**. Este proyecto es un port no oficial y no está afiliado ni respaldado por ellos ni por Nintendo o Sony Interactive Entertainment.
+- The native PS5 layer, Builder GUI/AppImage, and build scripts in this repository are licensed under **`GPL-3.0-or-later`** ([LICENSE](LICENSE)).
+- Upstream recompiler, runtime, and NVN components from **[OrbitalsPCRecomp](https://github.com/Dimi-Sama/OrbitalsPCRecomp)** / **SwitchRecomp** are licensed under **GNU AGPL v3.0** ([NOTICE.txt](NOTICE.txt), [CREDITS.md](CREDITS.md)).
+- **`tools/ufs2tool/`** (`SvenGDK/UFS2Tool`) is licensed under **BSD-2-Clause** ([tools/ufs2tool/LICENSE](tools/ufs2tool/LICENSE)).
+- *Orbitals* is owned by **Shapefarm Inc.** and **Kepler Interactive Limited**. This project is an unofficial port and is not affiliated with or endorsed by them, Nintendo, or Sony Interactive Entertainment.
