@@ -221,15 +221,20 @@ def format_ps5_layout(lang: str = "es") -> str:
 
 def run_full_build(
     *,
-    game_dir: Path,
-    title_dir: Path,
+    game_dir: Path | None = None,
+    game_input: Path | None = None,
+    title_dir: Path = DEFAULT_TITLE_DIR,
+    shader_cache_dir: Path | None = None,
+    build_shaders: bool = False,
+    cover_image: Path | None = None,
+    logo_image: Path | None = None,
     resolution: str = "1080",
-    ue_fps: int = 60,
+    ue_fps: int = 30,
     jobs: int = 8,
     artwork_options: ArtworkOptions | None = None,
     lang: str = "es",
 ) -> Path:
-    """Run full Orbitals PS5-Port pipeline: extract -> code -> nvn -> link -> assets."""
+    """Run full Orbitals PS5-Port pipeline: extract -> code (-Os + AOT hints) -> nvn -> link -> assets -> shaders."""
     msg = MESSAGES["es" if lang == "es" else "en"]
     sdk_dir = resolve_sdk_dir()
     upstream_root = resolve_upstream_root()
@@ -238,7 +243,16 @@ def run_full_build(
     if not _is_valid_upstream(upstream_root):
         raise RuntimeError(msg["need_upstream_env"].format(path=upstream_root))
 
-    resolved_game = resolve_game_source(game_dir, cache_root=PROJECT_ROOT / "build" / "game_data")
+    src_path = game_dir if game_dir is not None else game_input
+    if src_path is None:
+        raise ValueError("game_dir / game_input is required")
+
+    work_root = title_dir.parent / "_work" if is_appimage_mode() else (PROJECT_ROOT / "build")
+    resolved_game = resolve_game_source(
+        src_path,
+        cache_root=work_root / "game_data",
+        upstream_root=upstream_root,
+    )
     title_dir.mkdir(parents=True, exist_ok=True)
 
     subprocess.run(
@@ -249,10 +263,14 @@ def run_full_build(
             str(upstream_root),
             "--game-data",
             str(resolved_game),
+            "--gen-dir",
+            str(work_root / "game_gen_ps5"),
+            "--obj-dir",
+            str(work_root / "game_obj_ps5"),
             "--sdk",
             str(sdk_dir),
             "-O",
-            "z",
+            "s",
             "--jobs",
             str(jobs),
         ],
@@ -266,6 +284,8 @@ def run_full_build(
             str(upstream_root),
             "--sdk",
             str(sdk_dir),
+            "--out-dir",
+            str(work_root / "nvn_ps5"),
             "--jobs",
             str(jobs),
         ],
@@ -279,6 +299,10 @@ def run_full_build(
             str(upstream_root),
             "--sdk",
             str(sdk_dir),
+            "--nvn-lib",
+            str(work_root / "nvn_ps5" / "libnvn_ps5.a"),
+            "--code-lib",
+            str(work_root / "game_obj_ps5" / "liborbitals_code_ps5.a"),
             "--out-dir",
             str(title_dir),
             "--jobs",
@@ -299,12 +323,57 @@ def run_full_build(
         "--ue-fps",
         str(ue_fps),
     ]
-    if artwork_options and artwork_options.cover_image:
-        asset_cmd += ["--cover", str(artwork_options.cover_image)]
-    if artwork_options and artwork_options.logo_image:
-        asset_cmd += ["--logo", str(artwork_options.logo_image)]
+    cov = cover_image or (artwork_options.cover_image if artwork_options else None)
+    log = logo_image or (artwork_options.logo_image if artwork_options else None)
+    if cov:
+        asset_cmd += ["--cover", str(cov)]
+    if log:
+        asset_cmd += ["--logo", str(log)]
     subprocess.run(asset_cmd, check=True)
-    return title_dir
+
+    if build_shaders:
+        sc_dir = shader_cache_dir if shader_cache_dir is not None else default_shaders_dir()
+        sc_dir.mkdir(parents=True, exist_ok=True)
+        nx_dir = upstream_root / "tools" / "nxshader"
+        kraken_dir = work_root / "kraken"
+        kraken_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [sys.executable, str(nx_dir / "nxs_kraken.py"), "--out", str(kraken_dir)],
+            check=True,
+        )
+        decoder = kraken_dir / ("ooz_kraken.dll" if os.name == "nt" else "libooz_kraken.so")
+        nxs_cache = work_root / "nxs_cache"
+        nxs_work = work_root / "nxs_work"
+        subprocess.run(
+            [
+                sys.executable,
+                str(nx_dir / "nxs_prepare.py"),
+                "--romfs",
+                str(resolved_game / "romfs"),
+                "--cache",
+                str(nxs_cache),
+                "--work",
+                str(nxs_work),
+                "--decoder",
+                str(decoder),
+                "--workers",
+                str(max(1, min(8, jobs))),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                str(PROJECT_ROOT / "scripts" / "pack_nxs_cache.py"),
+                "--cache",
+                str(nxs_cache),
+                "--out",
+                str(sc_dir / "orbitals_shaders.pack"),
+            ],
+            check=True,
+        )
+
+    return resolved_game
 
 
 def build_parser() -> argparse.ArgumentParser:

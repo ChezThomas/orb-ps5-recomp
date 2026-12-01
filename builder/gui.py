@@ -1521,7 +1521,7 @@ def _build_qt_classes() -> Any:
             self._log(f"[build] Starting PS5 build -> {title_dir} (shaders={self.chk_pretranslate.isChecked()})...")
 
             def _do_build() -> Any:
-                res = run_full_build(
+                resolved_game = run_full_build(
                     game_input=Path(game_txt),
                     title_dir=title_dir,
                     shader_cache_dir=shader_dir,
@@ -1537,12 +1537,13 @@ def _build_qt_classes() -> Any:
                         int(self.port_spin.value()),
                         title_dir,
                         shader_cache_dir=shader_dir,
+                        game_dir=resolved_game,
                         include_shaders=True,
                         include_ini=True,
                         include_romfs=True,
                         storage_root=self._active_storage.root,
                     )
-                return res
+                return resolved_game
 
             self._worker = TaskWorker(_do_build)
             self._worker.finished_ok.connect(self._on_build_done)

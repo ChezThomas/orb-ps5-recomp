@@ -87,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sdk", type=Path, default=DEFAULT_SDK)
     ap.add_argument("--cover", type=Path, default=None, help="Optional user-supplied cover image (local only, never committed)")
     ap.add_argument("--logo", type=Path, default=None, help="Optional user-supplied logo PNG (local only, never committed)")
-    ap.add_argument("--ue-fps", type=int, default=60)
+    ap.add_argument("--resolution", default="1080", choices=("720", "1080", "1440", "2160"))
+    ap.add_argument("--ue-fps", type=int, default=30)
     args = ap.parse_args(argv)
 
     sce_sys = args.out_dir / "sce_sys"
@@ -108,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     for stale in ("pic0.png", "pic1.png"):
         (sce_sys / stale).unlink(missing_ok=True)
 
-    ini_path = write_orbitals_ini(args.out_dir / "Orbitals.ini", ue_fps=args.ue_fps)
+    ini_path = write_orbitals_ini(args.out_dir / "Orbitals.ini", resolution=args.resolution, ue_fps=args.ue_fps)
     print(f"[ok] PS5 assets prepared in {args.out_dir} (ini={ini_path.name})")
     return 0
 

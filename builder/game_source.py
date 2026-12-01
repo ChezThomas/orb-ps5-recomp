@@ -199,23 +199,37 @@ def resolve_game_source(
     extract_root.mkdir(parents=True, exist_ok=True)
 
     if suffix in NUP_SUFFIXES:
-        if upstream_root is None or not (upstream_root / "tools" / "extract_nup.py").is_file():
-            raise RuntimeError(
-                "Upstream orbitals-pc-recomp/tools/extract_nup.py is required to unpack .nup/.nx containers."
+        nup_mod_path = (upstream_root / "launcher" / "nup.py") if upstream_root is not None else None
+        if nup_mod_path is not None and nup_mod_path.is_file():
+            _log(f"Extracting Switch 2 NUP container ({src.name}) -> {extract_root} ...")
+            launcher_dir = str(nup_mod_path.parent)
+            if launcher_dir not in sys.path:
+                sys.path.insert(0, launcher_dir)
+            import nup as _nup  # type: ignore
+            import nup_codec as _nup_codec  # type: ignore
+
+            def _get_zstd() -> Any:
+                return _nup_codec.load(cache_root / "zstd_cache")
+
+            _nup.extract_base(src, extract_root, _get_zstd, lambda *_a: None)
+        elif upstream_root is not None and (upstream_root / "tools" / "extract_nup.py").is_file():
+            _log(f"Extracting Switch 2 container ({src.name}) -> {extract_root} ...")
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(upstream_root / "tools" / "extract_nup.py"),
+                    str(src),
+                    "--select",
+                    "latest",
+                    "--out",
+                    str(extract_root),
+                ],
+                check=True,
             )
-        _log(f"Extracting Switch 2 container ({src.name}) -> {extract_root} ...")
-        subprocess.run(
-            [
-                sys.executable,
-                str(upstream_root / "tools" / "extract_nup.py"),
-                str(src),
-                "--select",
-                "latest",
-                "--out",
-                str(extract_root),
-            ],
-            check=True,
-        )
+        else:
+            raise RuntimeError(
+                "Bundled third_party/upstream/launcher/nup.py is required to unpack .nup/.nx containers."
+            )
     elif suffix in ENCRYPTED_SWITCH_SUFFIXES:
         if upstream_root is None or not (upstream_root / "tools" / "extract.py").is_file():
             raise RuntimeError(
