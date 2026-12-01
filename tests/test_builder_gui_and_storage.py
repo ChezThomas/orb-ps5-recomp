@@ -41,7 +41,7 @@ class _FakeFtp:
 
 def test_detect_ps5_storage_finds_internal_m2_and_usb() -> None:
     targets = detect_ps5_storage(
-        "10.0.0.195",
+        "192.0.2.10",
         2121,
         ftp_factory=lambda: _FakeFtp({"/data", "/mnt/ext1", "/mnt/usb0"}),
     )
@@ -60,7 +60,7 @@ def test_storage_root_m2_deploy_and_save_protection(tmp_path: Path) -> None:
     (title / "sce_sys" / "param.json").write_text("{}", encoding="utf-8")
 
     res = deploy_full_title(
-        "10.0.0.195",
+        "192.0.2.10",
         2121,
         title,
         storage_root="/mnt/ext1",
@@ -155,7 +155,7 @@ def test_build_and_dry_deploy_ffpkg_shadowmountplus(tmp_path: Path) -> None:
     )
     assert "0x19540119" in info.stdout
 
-    dep = deploy_ffpkg("10.0.0.195", 2121, out_ffpkg, storage_root="/mnt/ext1", dry_run=True)
+    dep = deploy_ffpkg("192.0.2.10", 2121, out_ffpkg, storage_root="/mnt/ext1", dry_run=True)
     assert dep.uploaded == ["/mnt/ext1/homebrew/PPSA99201.ffpkg"]
 
     # Also test real upload codepath with a mock FTP client (catches upload_file signature mismatches)
@@ -175,7 +175,7 @@ def test_build_and_dry_deploy_ffpkg_shadowmountplus(tmp_path: Path) -> None:
             return "200 OK"
 
     dep_live = deploy_ffpkg(
-        "10.0.0.195",
+        "192.0.2.10",
         2121,
         out_ffpkg,
         storage_root="/mnt/ext1",

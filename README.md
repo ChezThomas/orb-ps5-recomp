@@ -112,7 +112,7 @@ python3 -m builder.cli --build \
 
 # Deploy only the .ffpkg to PS5 (save-safe)
 python3 -m builder.cli --pack-ffpkg \
-  --deploy-ftp 10.0.0.195 --ftp-port 2121 --storage-root /mnt/ext1
+  --deploy-ftp <PS5_IP> --ftp-port 2121 --storage-root /mnt/ext1
 ```
 
 ---

@@ -809,7 +809,7 @@ def _build_qt_classes() -> Any:
             self._lang = "es" if lang == "es" else "en"
             self._worker: TaskWorker | None = None
             self._connected = False
-            self._ps5_host = os.environ.get("PS5_HOST", "10.0.0.195")
+            self._ps5_host = os.environ.get("PS5_HOST", "")
             self._ps5_port = int(os.environ.get("PS5_PORT", "2121"))
             self._storage_targets: list[PS5StorageTarget] = default_storage_targets()
             self._active_storage: PS5StorageTarget = self._storage_targets[0]
