@@ -380,7 +380,7 @@ def run_full_build(
         decoder = kraken_dir / ("ooz_kraken.dll" if os.name == "nt" else "libooz_kraken.so")
         nxs_cache = work_root / "nxs_cache"
         nxs_work = work_root / "nxs_work"
-        subprocess.run(
+        prep_res = subprocess.run(
             [
                 sys.executable,
                 str(nx_dir / "nxs_prepare.py"),
@@ -395,8 +395,11 @@ def run_full_build(
                 "--workers",
                 str(max(1, min(8, jobs))),
             ],
-            check=True,
+            check=False,
         )
+        # nxs_prepare.py exits 0 (all translated) or 2 (partial: e.g. 23,134/23,144 valid, 10 unsupported Ampere ops).
+        if prep_res.returncode not in (0, 2) or not any((nxs_cache / "vk").glob("*.spv")):
+            raise subprocess.CalledProcessError(prep_res.returncode, prep_res.args)
         subprocess.run(
             [
                 sys.executable,
