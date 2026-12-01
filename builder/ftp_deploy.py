@@ -601,11 +601,15 @@ def deploy_ffpkg(
                 client._ftp.mkd(f"{storage_root}/homebrew")
             except Exception:
                 pass
-        emit(f"[ftp] Uploading {src.name} ({src.stat().st_size / (1024 * 1024):.1f} MiB) -> {remote_ffpkg} ...")
-        did_upload = client.upload_file(src, remote_ffpkg, force=force)
+        size_bytes = src.stat().st_size
+        if not force and client.size_if_exists(remote_ffpkg) == size_bytes:
+            emit(f"[ftp] Skipping unchanged {src.name} ({size_bytes / (1024 * 1024):.1f} MiB)")
+            return DeployResult(uploaded=[], skipped=[remote_ffpkg], dirs=[], dry_run=False)
+        emit(f"[ftp] Uploading {src.name} ({size_bytes / (1024 * 1024):.1f} MiB) -> {remote_ffpkg} ...")
+        client.upload_file(src, remote_ffpkg)
         return DeployResult(
-            uploaded=[remote_ffpkg] if did_upload else [],
-            skipped=[] if did_upload else [remote_ffpkg],
+            uploaded=[remote_ffpkg],
+            skipped=[],
             dirs=[],
             dry_run=False,
         )
