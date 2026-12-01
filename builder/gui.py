@@ -1522,9 +1522,11 @@ def _build_qt_classes() -> Any:
             logo_txt = self.logo_edit.text().strip()
             logo_path = Path(logo_txt) if logo_txt and Path(logo_txt).is_file() else None
             try:
-                opts = ArtworkOptions()
-                generate_orbitals_artwork(Path(cover_txt), sce_sys, logo_path=logo_path, options=opts)
-                generate_ps5_home_dds(sce_sys / "icon0.png", sce_sys)
+                opts = ArtworkOptions(cover_image=Path(cover_txt), logo_image=logo_path)
+                generate_orbitals_artwork(sce_sys, options=opts)
+                generate_ps5_home_dds(sce_sys, options=opts)
+                for stale in ("pic0.png", "pic1.png"):
+                    (sce_sys / stale).unlink(missing_ok=True)
                 self._update_art_preview(sce_sys / "icon0.png")
                 self._log(f"[ok] Applied auto-sized PS5 artwork -> {sce_sys} (icon0.png + pic0.dds + pic1.dds)")
             except Exception as exc:

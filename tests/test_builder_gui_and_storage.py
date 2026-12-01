@@ -186,3 +186,58 @@ def test_gui_blocks_build_without_cover_and_logo(tmp_path: Path, monkeypatch: py
     app.processEvents()
 
 
+def test_resolve_sdk_from_appimage_out_dir_and_apply_artwork(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from PIL import Image
+
+    from builder import cli as cli_mod
+
+    # Simulate double-clicking AppImage inside <repo>/out/
+    fake_repo = tmp_path / "repo"
+    fake_sdk = fake_repo / "third_party" / "ps5-sdk"
+    for rel in ("kit/kit.json", "tools/bin/clang", "tools/bin/ld.lld", "tools/bin/ps5-native-tool"):
+        p = fake_sdk / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x", encoding="utf-8")
+    fake_out = fake_repo / "out"
+    fake_out.mkdir(parents=True, exist_ok=True)
+    fake_ai = fake_out / "PS5OrbitalsBuilder.AppImage"
+    fake_ai.write_bytes(b"AI")
+
+    monkeypatch.setenv("ORBITALS_APPIMAGE_ROOT", str(tmp_path / "ro_mount"))
+    monkeypatch.setenv("APPIMAGE", str(fake_ai))
+    monkeypatch.delenv("ORBITALS_PS5_SDK_SRC", raising=False)
+    monkeypatch.setattr(cli_mod, "SDK_DIR", tmp_path / "ro_mount" / "third_party" / "ps5-sdk")
+    monkeypatch.chdir(fake_out)
+
+    assert cli_mod.resolve_sdk_dir() == fake_sdk
+    assert cli_mod.default_title_dir() == fake_out / "PPSA99201"
+
+    # Also test GUI _on_apply_artwork() with real PNG cover + logo
+    pyqt6 = pytest.importorskip("PyQt6.QtWidgets")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from builder.gui import PS5OrbitalsBuilderWindow
+
+    cov = tmp_path / "cover.png"
+    log = tmp_path / "logo.png"
+    Image.new("RGBA", (64, 64), (20, 40, 80, 255)).save(cov)
+    Image.new("RGBA", (32, 32), (240, 80, 60, 255)).save(log)
+
+    app = pyqt6.QApplication.instance() or pyqt6.QApplication([])
+    win = PS5OrbitalsBuilderWindow(lang="en", auto_connect_modal=False)
+    win.out_edit.setText(str(tmp_path / "out_art"))
+    win.cover_edit.setText(str(cov))
+    win.logo_edit.setText(str(log))
+    win._on_apply_artwork()
+    sce_sys = tmp_path / "out_art" / "PPSA99201" / "sce_sys"
+    assert (sce_sys / "icon0.png").is_file()
+    assert (sce_sys / "pic0.dds").is_file()
+    assert (sce_sys / "pic1.dds").is_file()
+    assert "[err]" not in win.log_box.toPlainText()
+    win.close()
+    app.processEvents()
+
+
+
