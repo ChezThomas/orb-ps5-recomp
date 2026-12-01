@@ -45,16 +45,24 @@ def _read_main_build_id(game_data: Path) -> str:
     return hdr[0x40:0x50].hex() if len(hdr) >= 0x50 else ""
 
 
-def generate_c(upstream: Path, game_data: Path, gen_dir: Path) -> Path:
+def _sha256_file(path: Path | None) -> str:
+    if not path or not path.is_file():
+        return ""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def generate_c(upstream: Path, game_data: Path, gen_dir: Path, hints_file: Path | None = None) -> Path:
     build_dir = gen_dir / "Orbitals_build"
     marker = build_dir / ".ps5_code_base.json"
     want_bid = _read_main_build_id(game_data)
+    want_hints_sha = _sha256_file(hints_file)
     if marker.is_file():
         try:
             meta = json.loads(marker.read_text(encoding="utf-8"))
             if (
                 meta.get("code_base") == PS5_CODE_BASE
                 and meta.get("main_build_id") == want_bid
+                and meta.get("hints_sha256", "") == want_hints_sha
                 and bool(want_bid)
                 and (build_dir / "module.c").is_file()
             ):
@@ -66,6 +74,10 @@ def generate_c(upstream: Path, game_data: Path, gen_dir: Path) -> Path:
     if gen_dir.exists():
         shutil.rmtree(gen_dir)
     gen_dir.mkdir(parents=True, exist_ok=True)
+    if hints_file and hints_file.is_file():
+        shutil.copy2(hints_file, gen_dir / "Orbitals.hints")
+        nhints = sum(1 for ln in hints_file.read_text(encoding="utf-8").splitlines() if ln.strip())
+        print(f"[gen] Staged {nhints} execution hints from {hints_file} -> {gen_dir / 'Orbitals.hints'}")
 
     # Import upstream switchrecomp cleanly in-process without modifying upstream files
     sys.dont_write_bytecode = True
@@ -96,7 +108,15 @@ def generate_c(upstream: Path, game_data: Path, gen_dir: Path) -> Path:
         sys.argv = old_argv
 
     marker.write_text(
-        json.dumps({"code_base": PS5_CODE_BASE, "main_build_id": want_bid, "game_data": str(game_data)}, indent=2),
+        json.dumps(
+            {
+                "code_base": PS5_CODE_BASE,
+                "main_build_id": want_bid,
+                "hints_sha256": want_hints_sha,
+                "game_data": str(game_data),
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
     return build_dir
@@ -445,9 +465,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-O", dest="opt", default="s", choices=("0", "1", "2", "s", "z"))
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--hot-chunks", type=Path, default=PROJECT_ROOT / "ps5" / "hot_chunks.txt")
+    ap.add_argument("--hints", type=Path, default=PROJECT_ROOT / "ps5" / "Orbitals.hints")
     args = ap.parse_args(argv)
 
-    build_dir = generate_c(args.upstream.resolve(), args.game_data.resolve(), args.gen_dir.resolve())
+    build_dir = generate_c(args.upstream.resolve(), args.game_data.resolve(), args.gen_dir.resolve(), hints_file=args.hints)
     compile_code_archive(
         args.upstream.resolve(),
         build_dir,
