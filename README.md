@@ -79,7 +79,7 @@
 ### 1. Clone, Stage the PS5 SDK, and Build the AppImage
 
 ```bash
-git clone -b feat/ffpkg-shadowmountplus <REPO_URL>
+git clone <REPO_URL>
 cd orbitals-ps5-recomp
 
 # Stage your local PS5 SDK (only external dependency)
