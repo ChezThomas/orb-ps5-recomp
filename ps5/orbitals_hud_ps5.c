@@ -352,14 +352,17 @@ int orbitals_hud_update_pad(uint32_t p1_btns, int p1_conn, uint32_t p2_btns, int
             atomic_store(&g_sel, sel);
             atomic_store(&g_dirty, 1);
         } else if (rising & HUD_BTN_CIRCLE) {
+            save_orbitals_ini(now_ns);
             atomic_store(&g_mode, ORB_HUD_COMPACT);
             atomic_store(&g_dirty, 1);
         } else if (rising & (HUD_BTN_LEFT | HUD_BTN_RIGHT | HUD_BTN_CROSS)) {
             int dir = (rising & HUD_BTN_LEFT) ? -1 : 1;
+            int changed_opt = 0;
             switch (sel) {
                 case 0: { /* Native Vulkan 2x Optical-Flow FrameGen (LIVE) */
                     int nf = atomic_load(&g_cfg_framegen) ? 0 : 1;
                     atomic_store(&g_cfg_framegen, nf);
+                    changed_opt = 1;
                     orbitals_ps5_klog(nf ? "[orbitals-hud] FRAMEGEN -> 2x FLOW (ON)\n"
                                          : "[orbitals-hud] FRAMEGEN -> OFF\n");
                     break;
@@ -372,6 +375,7 @@ int orbitals_hud_update_pad(uint32_t p1_btns, int p1_conn, uint32_t p2_btns, int
                     idx = (idx + 7 + dir) % 7;
                     int nr = res_opts[idx];
                     atomic_store(&g_cfg_scene_res, nr);
+                    changed_opt = 1;
                     if (orbitals_scene_request) orbitals_scene_request((nr > 1080) ? 1080 : nr);
                     break;
                 }
@@ -382,6 +386,7 @@ int orbitals_hud_update_pad(uint32_t p1_btns, int p1_conn, uint32_t p2_btns, int
                     idx = (idx + 3 + dir) % 3;
                     atomic_store(&g_cfg_upscale, order[idx]);
                     atomic_store(&g_cfg_dirty_vk, 1);
+                    changed_opt = 1;
                     break;
                 }
                 case 3: { /* Sharpness 0..100% */
@@ -390,24 +395,31 @@ int orbitals_hud_update_pad(uint32_t p1_btns, int p1_conn, uint32_t p2_btns, int
                     if (pct > 100) pct = 100;
                     atomic_store(&g_cfg_sharp_pct, pct);
                     atomic_store(&g_cfg_dirty_vk, 1);
+                    changed_opt = 1;
                     break;
                 }
                 case 4: { /* Target FPS (30/60) */
                     int cur = atomic_load(&g_cfg_fps_cap);
                     atomic_store(&g_cfg_fps_cap, (cur == 30) ? 60 : 30);
+                    changed_opt = 1;
                     break;
                 }
                 case 5: { /* Dynamic Res ON/OFF */
                     atomic_store(&g_cfg_dynres, atomic_load(&g_cfg_dynres) ? 0 : 1);
+                    changed_opt = 1;
                     break;
                 }
                 case 6: /* Save to Orbitals.ini */
                     if (rising & HUD_BTN_CROSS) save_orbitals_ini(now_ns);
                     break;
                 case 7: /* Close Deck */
-                    if (rising & HUD_BTN_CROSS) atomic_store(&g_mode, ORB_HUD_OFF);
+                    if (rising & HUD_BTN_CROSS) {
+                        save_orbitals_ini(now_ns);
+                        atomic_store(&g_mode, ORB_HUD_OFF);
+                    }
                     break;
             }
+            if (changed_opt) save_orbitals_ini(now_ns);
             atomic_store(&g_dirty, 1);
         }
     }

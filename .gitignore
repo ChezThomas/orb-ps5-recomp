@@ -42,7 +42,10 @@ shader-cache/
 *.sav
 *.log
 
-# Superpowers local scratch handoffs
+# Superpowers & internal engineering docs (never committed to public port repo)
 .superpowers/
 .deploy_state.json
 logs/
+docs/GOLDEN_RULE*.md
+docs/*PLAN*.md
+docs/superpowers/
