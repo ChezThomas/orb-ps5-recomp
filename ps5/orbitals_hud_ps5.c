@@ -689,8 +689,24 @@ static void refresh_telemetry_caches(uint64_t now_ns) {
 }
 
 /* ---- Mode 1: Compact Retro-Anime Telemetry Capsule (Top-Left) ---- */
+static void format_active_res_badge(char *out, size_t n) {
+    int sres = atomic_load(&g_cfg_scene_res);
+    uint32_t wh = atomic_load(&g_win_h);
+    if (sres == 2160) {
+        snprintf(out, n, (wh >= 2160u) ? "4K" : "4K*");
+    } else if (sres == 1440) {
+        snprintf(out, n, (wh >= 1440u && wh < 2160u) ? "1440P" : "1440P*");
+    } else if (sres > 0 && sres <= 1080) {
+        snprintf(out, n, "%dP", sres);
+    } else if (wh >= 2160u) {
+        snprintf(out, n, "4K");
+    } else {
+        snprintf(out, n, "%uP", (unsigned)(wh ? wh : 1080u));
+    }
+}
+
 static void render_compact_hud(uint8_t *buf) {
-    const int x = 18, y = 16, w = 316, h = 114;
+    const int x = 18, y = 16, w = 342, h = 114;
     draw_chamfer_panel(buf, x, y, w, h, 10, COL_BG_TOP, COL_BG_BOT, COL_RIM_IN, COL_RIM_OUT, 1);
 
     /* Signature Orbitals crimson starburst + title */
@@ -698,18 +714,24 @@ static void render_compact_hud(uint8_t *buf) {
     draw_text(buf, x + 34, y + 10, 1, COL_IVORY, "ORBITALS");
     draw_text(buf, x + 88, y + 10, 1, COL_AMBER, "PS5");
 
-    /* DualSense 1P/2P pills + Audio status */
+    /* DualSense 1P/2P pills + Audio status + Active Resolution badge */
     int p1 = atomic_load(&g_p1_conn), p2 = atomic_load(&g_p2_conn);
-    draw_rect(buf, x + 124, y + 8, 22, 12, p1 ? COL_PILL_BG : COL_PILL_IDLE);
-    draw_text(buf, x + 129, y + 10, 1, p1 ? COL_RIM_IN : COL_MUTED, "1P");
-    draw_rect(buf, x + 150, y + 8, 22, 12, p2 ? COL_PILL_BG : COL_PILL_IDLE);
-    draw_text(buf, x + 155, y + 10, 1, p2 ? COL_RIM_IN : COL_MUTED, "2P");
+    draw_rect(buf, x + 114, y + 8, 22, 12, p1 ? COL_PILL_BG : COL_PILL_IDLE);
+    draw_text(buf, x + 119, y + 10, 1, p1 ? COL_RIM_IN : COL_MUTED, "1P");
+    draw_rect(buf, x + 140, y + 8, 22, 12, p2 ? COL_PILL_BG : COL_PILL_IDLE);
+    draw_text(buf, x + 145, y + 10, 1, p2 ? COL_RIM_IN : COL_MUTED, "2P");
 
     int aud_ok = (g_aud_drop_rate < 4);
-    draw_rect(buf, x + 180, y + 8, 56, 12, aud_ok ? (Rgba){16, 56, 46, 200} : (Rgba){76, 22, 26, 220});
-    draw_text(buf, x + 185, y + 10, 1, aud_ok ? COL_GOOD : COL_BAD, aud_ok ? "AUD OK" : "AUD DRP");
+    draw_rect(buf, x + 168, y + 8, 52, 12, aud_ok ? (Rgba){16, 56, 46, 200} : (Rgba){76, 22, 26, 220});
+    draw_text(buf, x + 172, y + 10, 1, aud_ok ? COL_GOOD : COL_BAD, aud_ok ? "AUD OK" : "AUD DRP");
 
-    draw_text(buf, x + 244, y + 10, 1, COL_MUTED, "L3+R3");
+    char res_badge[16];
+    format_active_res_badge(res_badge, sizeof res_badge);
+    int pending_res = (strchr(res_badge, '*') != NULL);
+    draw_rect(buf, x + 226, y + 8, 48, 12, pending_res ? (Rgba){72, 46, 14, 220} : COL_PILL_BG);
+    draw_text(buf, x + 231, y + 10, 1, pending_res ? COL_AMBER : COL_RIM_IN, res_badge);
+
+    draw_text(buf, x + 280, y + 10, 1, COL_MUTED, "L3+R3");
 
     /* Subtle divider */
     draw_rect(buf, x + 10, y + 25, w - 20, 1, (Rgba){88, 168, 240, 110});
@@ -800,9 +822,10 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
     float fmem_free_mb = g_arena_ok ? (float)(g_arena_cache.fmem_free_bytes >> 20) : 0.0f;
     int p1 = atomic_load(&g_p1_conn), p2 = atomic_load(&g_p2_conn);
 
-    char strip[128];
-    snprintf(strip, sizeof strip, "FPS %4.1f  /  %4.1fMS  /  DMEM %.1fG FREE  /  FMEM %.0fM  /  PADS %s%s",
-             fps, fms, dmem_free_gb, fmem_free_mb, p1 ? "1P" : "--", p2 ? "+2P" : "");
+    char strip[128], res_b[16];
+    format_active_res_badge(res_b, sizeof res_b);
+    snprintf(strip, sizeof strip, "FPS %4.1f | %s | %4.1fMS | DMEM %.1fG | FMEM %.0fM | %s%s",
+             fps, res_b, fms, dmem_free_gb, fmem_free_mb, p1 ? "1P" : "--", p2 ? "+2P" : "");
     draw_rect(buf, x + 16, y + 46, w - 32, 18, (Rgba){6, 15, 27, 210});
     draw_rect(buf, x + 16, y + 46, w - 32, 1, (Rgba){74, 154, 232, 140});
     draw_rect(buf, x + 16, y + 63, w - 32, 1, (Rgba){74, 154, 232, 140});
@@ -817,26 +840,29 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
     int sh = atomic_load(&g_cfg_sharp_pct);
     int dyn = atomic_load(&g_cfg_dynres);
     int saved_toast = (now_ns < atomic_load(&g_saved_toast_until_ns));
+    int need_restart = (sres > 1080 && (uint32_t)sres != atomic_load(&g_win_h));
 
     const char *labels[MENU_ITEMS] = {
         "FRAMEGEN 2X (LIVE)",
-        "3D RESOLUTION (LIVE)",
+        "RESOLUTION",
         "UPSCALER (LIVE)",
         "SHARPNESS (LIVE)",
-        "TARGET FPS (INI)",
+        "TARGET FPS (RESTART)",
         "DYNAMIC RESOLUTION",
         "SAVE TO ORBITALS.INI",
         "CLOSE CONTROL DECK",
     };
-    char vals[MENU_ITEMS][32];
+    char vals[MENU_ITEMS][40];
     snprintf(vals[0], sizeof vals[0], "< %s >", fg_on ? "2X FLOW" : "OFF");
-    if (sres) snprintf(vals[1], sizeof vals[1], "< %dP >", sres);
+    if (sres == 2160) snprintf(vals[1], sizeof vals[1], "< 4K EXP (RESTART) >");
+    else if (sres == 1440) snprintf(vals[1], sizeof vals[1], "< 1440P EXP (RESTART) >");
+    else if (sres > 0) snprintf(vals[1], sizeof vals[1], "< %dP (LIVE) >", sres);
     else snprintf(vals[1], sizeof vals[1], "< AUTO >");
     snprintf(vals[2], sizeof vals[2], "< %s >", (up == 3) ? "FSR 1 EASU" : (up == 2) ? "SHARP CAS" : "STANDARD");
     snprintf(vals[3], sizeof vals[3], "< %d%% >", sh);
     snprintf(vals[4], sizeof vals[4], "< %d FPS >", fps_cap);
     snprintf(vals[5], sizeof vals[5], "< %s >", dyn ? "ON" : "OFF");
-    snprintf(vals[6], sizeof vals[6], saved_toast ? "SAVED!" : "PRESS X");
+    snprintf(vals[6], sizeof vals[6], need_restart ? "RESTART REQUIRED" : (saved_toast ? "SAVED!" : "AUTO-SAVED"));
     snprintf(vals[7], sizeof vals[7], "EXIT");
 
     for (int i = 0; i < MENU_ITEMS; ++i) {
@@ -859,11 +885,11 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
         draw_text(buf, rx + rw - vw - 16, ry + 10, 1, vc, vals[i]);
     }
 
-    /* Footer with authentic PlayStation button icons */
+    /* Footer with authentic PlayStation button icons (100% English ASCII) */
     draw_rect(buf, x + 16, y + h - 42, w - 32, 1, (Rgba){88, 168, 240, 120});
-    draw_ps_badge(buf, x + 26, y + h - 30, 1, "APLICAR / CAMBIAR");
-    draw_ps_badge(buf, x + 188, y + h - 30, 0, "VOLVER AL HUD");
-    draw_text(buf, x + w - 122, y + h - 27, 1, COL_AMBER, "[L3+R3] MODO");
+    draw_ps_badge(buf, x + 26, y + h - 30, 1, "APPLY / CHANGE");
+    draw_ps_badge(buf, x + 188, y + h - 30, 0, "BACK TO HUD");
+    draw_text(buf, x + w - 122, y + h - 27, 1, COL_AMBER, "[L3+R3] MODE");
 }
 
 int orbitals_hud_render_rgba(uint8_t *dst_rgba, uint64_t now_ns) {

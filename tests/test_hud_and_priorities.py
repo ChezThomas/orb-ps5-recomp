@@ -182,6 +182,9 @@ def test_native_ps5_vulkan_framegen_wired() -> None:
     assert "orbitals_fg_ensure" in fg_c
     assert "orbitals_fg_record" in fg_c
     assert "FRAMEGEN 2X (LIVE)" in hud_c
-    assert "3D RESOLUTION (LIVE)" in hud_c
+    assert '"RESOLUTION"' in hud_c
+    assert "1440P EXP (RESTART)" in hud_c
+    assert "4K EXP (RESTART)" in hud_c
+    assert "APPLY / CHANGE" in hud_c
     assert "orbitals_fg_ps5.c" in build_nvn
     assert "orbitals_fg_record(" in build_nvn
