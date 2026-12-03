@@ -13,7 +13,7 @@
 - **Native 1080p · Locked `30.00 FPS` (`60.0 FG2X` with 2× optical-flow Frame Generation)** in 1P, cutscenes, and 2P split-screen (`p50 = 33.33 ms`, GPU `~8.5–9.5 ms/frame`).
 - **`-Os` Zen 2 I-Cache + `28,175` AOT Hints (`ps5/Orbitals.hints`):** eliminates instruction-cache stalls and interpreter fallbacks on the main Unreal Engine 5 thread.
 - **Lock-free seqlock `mem_query()`:** eliminates `libkernel` mutex contention in 2P split-screen.
-- **Zero-Copy UMA + GPU Writeback Diff + `23,134` Pre-Translated Offline Shaders:** zero runtime shader compilation stutter.
+- **Zero-Copy UMA + GPU Writeback Diff + `23,134` Pre-Translated Offline Shaders + `1,525`-Pipeline Background Pre-Warming Seed (`ps5/pipeline_seed.tsv`):** pre-builds graphics & compute pipelines on 2 background threads at boot for zero first-run shader/pipeline stutter.
 
 ### Why Locked `30 FPS` + 2× Frame Generation (`60 FG2X`) Is the Default
 
@@ -75,6 +75,15 @@
 - **PS5 Homebrew SDK** (`clang`, `ld.lld`, `llvm-nm`, `ps5-native-tool`, `libvulkan_radeon.ps5.a`, `libps5platform.a`).
 - **`python3`**, **`PyQt6`**, **`Pillow`**, **`g++`** (for building `libooz_kraken.so`), **`glslang` / `spirv-val` / `spirv-opt`**, and **`.NET 10` (`dotnet`)** (for `nxshader` and `UFS2Tool.dll`).
 - Your own legally obtained decrypted copy of *Orbitals* (`.nup`, `.nsp`, or `exefs/` + `romfs/` folder).
+
+### Disk Space Requirements
+
+| Stage | Approximate Space | Notes |
+|---|---:|---|
+| Decrypted `.nup` / extracted `exefs` + `romfs` | ~10.0 GB | Extracted game data under `out/_work/game_data/` |
+| Recompiled C, objects & offline shader work | ~7.5 GB | `out/_work/` (reusable incremental cache) |
+| Final All-in-One `PPSA99201.ffpkg` (PC output) | ~14.4 GB | Single UFS2 image (can be deleted after FTP deploy) |
+| **PS5 Console Storage** | **~14.5 GB** | `<storage>/homebrew/PPSA99201.ffpkg` + `/data/orbitals-ps5/` |
 
 ### 1. Clone, Stage the PS5 SDK, and Build the AppImage
 

@@ -49,6 +49,16 @@ int main(int argc, char **argv) {
     (void)mkdir(ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn", 0777);
     (void)mkdir(ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/vk", 0777);
 
+    /* PS5 libSceLibcInternal flushes stderr synchronously (700-1800 ms VFS stalls):
+     * silence stdout/stderr by default unless verbose.flag or ORBITALS_PS5_VERBOSE=1 is set. */
+    {
+        const char *vb = getenv("ORBITALS_PS5_VERBOSE");
+        if ((!vb || !atoi(vb)) && access(ORBITALS_PS5_DATA_ROOT "/verbose.flag", R_OK) != 0) {
+            (void)freopen("/dev/null", "w", stdout);
+            (void)freopen("/dev/null", "w", stderr);
+        }
+    }
+
     char user_save[256] = {0};
     if (orbitals_ps5_user_save_dir(user_save, sizeof user_save)) {
         setenv("ORBITALS_PS5_SAVE_DIR", user_save, 1);
@@ -86,15 +96,23 @@ int main(int argc, char **argv) {
     setenv("NXRT_VK_SHOT_WINDOW", "1", 0);      /* also emit snap.window.png (real swapchain w/ HUD + FrameGen) on snap.flag */
     /* All-in-one .ffpkg (ShadowMountPlus mounts the UFS2 image read-only at /app0):
      * read game assets & pre-translated shader pack directly from /app0 when bundled,
+     * allowing a writable /data shader pack or pipeline seed to override /app0 for fast hot-swaps,
      * while keeping saves/, radv-shader-cache/, Orbitals.ini, and logs/ writable in /data/orbitals-ps5. */
     seed_ini_from_app0();
     if (access("/app0/Orbitals_data/exefs/main.npdm", R_OK) == 0) {
         setenv("ORBITALS_PS5_GAME_DATA_DIR", "/app0/Orbitals_data", 0);
     }
-    if (access("/app0/Orbitals_nvn/cache/orbitals_shaders.pack", R_OK) == 0) {
+    if (access(ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/cache/orbitals_shaders.pack", R_OK) == 0) {
+        setenv("NXRT_SHADER_CACHE", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/cache", 0);
+    } else if (access("/app0/Orbitals_nvn/cache/orbitals_shaders.pack", R_OK) == 0) {
         setenv("NXRT_SHADER_CACHE", "/app0/Orbitals_nvn/cache", 0);
     } else {
         setenv("NXRT_SHADER_CACHE", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/cache", 0);
+    }
+    if (access(ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/pipeline_seed.tsv", R_OK) == 0) {
+        setenv("NXRT_VK_PIPELINE_SEED", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/pipeline_seed.tsv", 0);
+    } else if (access("/app0/Orbitals_nvn/pipeline_seed.tsv", R_OK) == 0) {
+        setenv("NXRT_VK_PIPELINE_SEED", "/app0/Orbitals_nvn/pipeline_seed.tsv", 0);
     }
     setenv("NXRT_VK_CACHE_DIR", ORBITALS_PS5_DATA_ROOT "/Orbitals_nvn/vk", 0);
     {

@@ -1580,14 +1580,18 @@ def _build_qt_classes() -> Any:
             return self._worker is not None and self._worker.isRunning()
 
         def _set_busy(self, busy: bool, *, label: str = "") -> None:
-            for b in (
+            for w in (
+                self.stack,
+                self.btn_es,
+                self.btn_en,
+                self.btn_connect_sb,
                 self.btn_verify,
                 self.btn_ftp_only,
                 self.btn_build,
                 self.btn_build_deploy,
                 self.btn_apply_art,
             ):
-                b.setEnabled(not busy)
+                w.setEnabled(not busy)
             if busy:
                 self.progress_bar.setRange(0, 100)
                 self.progress_bar.setValue(2)

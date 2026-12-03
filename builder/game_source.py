@@ -52,9 +52,21 @@ def _is_exefs_dir(d: Path) -> bool:
 
 
 def locate_extracted_dump(root: Path, max_depth: int = 3) -> Path | None:
-    """Find a directory containing ``exefs/{main,sdk,rtld,main.npdm}`` under *root*."""
+    """Find a directory containing ``exefs/{main,sdk,rtld,main.npdm}`` under *root*.
+
+    Prioritizes ``updates/<highest_version>/exefs`` over ``base/exefs`` when both exist.
+    """
     if not root.is_dir():
         return None
+    updates_dir = root / "updates"
+    if updates_dir.is_dir():
+        upd_candidates = sorted(
+            (p for p in updates_dir.iterdir() if p.is_dir() and _is_exefs_dir(p / "exefs")),
+            key=lambda p: p.name,
+            reverse=True,
+        )
+        if upd_candidates:
+            return upd_candidates[0]
     if _is_exefs_dir(root / "exefs"):
         return root
     queue: list[tuple[Path, int]] = [(root, 0)]
