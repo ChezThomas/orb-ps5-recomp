@@ -134,6 +134,15 @@ python3 -m builder.cli --pack-ffpkg \
 
 ---
 
+## Contributing
+
+Contributions and pull requests are very welcome!
+
+- **Windows Builder (Help Wanted):** This port and its Builder AppImage are developed and tested exclusively on **Linux (`x86_64`)**. I do not have a Windows machine or the time to maintain and test a Windows build — **contributors willing to create, package, and test a Windows Builder (GUI / `.exe`) are warmly welcome** to open an issue or pull request.
+- **Vulkan Pipeline Seed (`ps5/pipeline_seed.tsv`):** When playing through later chapters on PS5, the runtime appends device-independent pipeline state hashes to `/data/orbitals-ps5/Orbitals_nvn/vk/pipelines.tsv` (pure hashes, zero game data). PRs merging additional chapter entries into `ps5/pipeline_seed.tsv` help eliminate first-run pipeline stutter for everyone.
+
+---
+
 ## Tests
 
 ```bash
