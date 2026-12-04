@@ -95,6 +95,7 @@ typedef struct OrbPadSlot {
     int32_t handle;
     int connected;
     int motion_on;
+    uint64_t motion_retry_ns;
     uint64_t rumble_end_ns;
     int rumble_active;
     OrbPs5PadData state;
@@ -120,6 +121,12 @@ static uint64_t mono_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void pad_enable_motion(OrbPadSlot *slot, uint64_t now) {
+    if (slot->motion_on || now < slot->motion_retry_ns) return;
+    slot->motion_on = scePadSetMotionSensorState(slot->handle, true) == 0;
+    slot->motion_retry_ns = now + 500000000ULL;
 }
 
 static int is_valid_ps5_uid(int32_t uid) {
@@ -173,7 +180,7 @@ static void pad_open_slot(int s, int32_t uid) {
     char msg[128];
     if (h >= 0) {
         (void)scePadSetVibrationMode(h, 2);
-        if (scePadSetMotionSensorState(h, true) == 0) g_slots[s].motion_on = 1;
+        pad_enable_motion(&g_slots[s], mono_ns());
         snprintf(msg, sizeof msg, "[orbitals-ps5] pad slot %d opened (user=0x%08x handle=%d motion=%d)\n",
                  s, (unsigned)uid, (int)h, g_slots[s].motion_on);
     } else {
@@ -420,6 +427,7 @@ void video_poll(void) {
                 connected = 1;
                 raw_btns[s] |= d.buttons;
                 ps.buttons = map_ps5_to_switch_buttons(d.buttons, d.l2, d.r2);
+                pad_enable_motion(&g_slots[s], now);
                 ps.lx = axis_u8_to_s16(d.lx, 0);
                 ps.ly = axis_u8_to_s16(d.ly, 1); /* Switch +Y is UP */
                 ps.rx = axis_u8_to_s16(d.rx, 0);
