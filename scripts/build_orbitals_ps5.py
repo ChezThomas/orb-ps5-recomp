@@ -246,6 +246,28 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "      q->envelope-=1.f/240.f; if(q->envelope<=0.f){ q->envelope=0.f; q->primed=0; q->waiting=0; } continue;",
         1,
     )
+    # Crossfade to the real samples as soon as the producer refills the queue.
+    # Advancing the source here keeps repeated short underruns from adding delay.
+    fade_in = """    if(q->envelope<1){
+      q->envelope+=1.f/240.f; if(q->envelope>1) q->envelope=1;
+      out[i*2]=q->previous[0]*q->envelope; out[i*2+1]=q->previous[1]*q->envelope;
+      continue;
+    }"""
+    fade_changes = {
+        "  float previous[2],envelope;": "  OrbitalsAudioFade fade; float previous[2],envelope;",
+        "      out[i*2]=q->previous[0]*q->envelope;\n      out[i*2+1]=q->previous[1]*q->envelope;":
+            "      orbitals_audio_hold(&q->fade,q->previous,q->envelope,out+i*2);",
+        "q->envelope=0.f; q->primed=0;": "q->fade.last[0]=q->fade.last[1]=0.f; q->envelope=0.f; q->primed=0;",
+        fade_in: "    q->envelope=1.f;",
+        "    q->rate+=(target-q->rate)*.0005;":
+            "    orbitals_audio_resume(&q->fade,out+i*2);\n    q->rate+=(target-q->rate)*.0005;",
+    }
+    for old, new in fade_changes.items():
+        if aq_h.count(old) != 1:
+            raise ValueError(f"Expected one audio queue recovery anchor: {old}")
+        aq_h = aq_h.replace(old, new)
+    aq_h = '#include "orbitals_audio_fade.h"\n' + aq_h
+    write_if_changed(staged_dir / "orbitals_audio_fade.h", (PS5_DIR / "orbitals_audio_fade.h").read_text(encoding="utf-8"))
     write_if_changed(staged_dir / "audio_queue.h", aq_h)
 
     audio_c = (rt / "audio.c").read_text(encoding="utf-8")
