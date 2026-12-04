@@ -259,7 +259,7 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     )
     audio_c = audio_c.replace(
         "while(sdl.queued(device)>48000*4/20 && !audio_stopping()) plat_sleep_ns(1000000);",
-        "while(orbitals_audio_ps5_queued_bytes()>48000*4/20 && !audio_stopping()) plat_sleep_ns(1000000);",
+        "while(orbitals_audio_ps5_queued_bytes()>48000*4/50 && !audio_stopping()) plat_sleep_ns(1000000);",
         1,
     )
     audio_c = audio_c.replace(

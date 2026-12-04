@@ -25,7 +25,7 @@ enum {
     ORB_AUDIO_RING_CAP = 8192u,
     ORB_AUDIO_RING_MASK = ORB_AUDIO_RING_CAP - 1u,
     ORB_AUDIO_GRAIN = 256u,
-    ORB_AUDIO_PRIME_FRAMES = 1024u,
+    ORB_AUDIO_PRIME_FRAMES = 512u,
     ORB_AUDIO_FREQ = 48000u
 };
 
@@ -96,7 +96,7 @@ static void ring_drain(int16_t *out, uint32_t frames) {
 
 static void *audio_drain_thread(void *arg) {
     (void)arg;
-    (void)scePthreadSetprio(pthread_self(), 620);
+    (void)scePthreadSetprio(pthread_self(), 600);
     _Alignas(64) int16_t grain[ORB_AUDIO_GRAIN * 2u];
     while (!atomic_load_explicit(&g_stop, memory_order_acquire)) {
         ring_drain(grain, ORB_AUDIO_GRAIN);
