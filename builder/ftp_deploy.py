@@ -182,8 +182,12 @@ PLANNED_REMOTE_DIRS: tuple[str, ...] = (
 
 
 def _always_upload(remote_path: str) -> bool:
-    # A new cover and the previous cover have the same size in fixed-resolution BC7.
-    return remote_path in TITLE_ARTWORK_PATHS or posixpath.basename(remote_path) in ALWAYS_UPLOAD_NAMES
+    # Fixed-size BC7 artwork and paired runtime binaries must always refresh on incremental deploy.
+    return (
+        remote_path in TITLE_ARTWORK_PATHS
+        or remote_path in RUNTIME_BUILD_PATHS
+        or posixpath.basename(remote_path) in ALWAYS_UPLOAD_NAMES
+    )
 
 
 def should_skip_by_size(
@@ -198,7 +202,7 @@ def should_skip_by_size(
     Small files (<= 64 KiB) and the mutable files in ALWAYS_UPLOAD_NAMES
     are always uploaded, even when their size matches.
     """
-    if force or remote_size is None or remote_path in RUNTIME_BUILD_PATHS:
+    if force or remote_size is None:
         return False
     if local_size <= SIZE_SKIP_MIN_BYTES:
         return False
