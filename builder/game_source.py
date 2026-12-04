@@ -319,13 +319,14 @@ def resolve_game_source(
     elif suffix in ENCRYPTED_SWITCH_SUFFIXES:
         if upstream_root is None or not (upstream_root / "tools" / "extract.py").is_file():
             raise RuntimeError(
-                "Upstream orbitals-pc-recomp/tools/extract.py is required to unpack .xci/.nsp containers."
+                "This Builder does not include the separate extractor required for .nsp/.xci files. "
+                "Use your own decrypted .nup or the folder containing exefs/ and romfs/."
             )
         resolved_keys = _default_keys_path(keys_path)
         if resolved_keys is None:
             raise RuntimeError(
                 "Encrypted .xci/.nsp extraction requires a user-supplied prod.keys file "
-                "(pass --keys or place it at ~/.switch/prod.keys)."
+                "(~/.switch/prod.keys)."
             )
         _log(f"Extracting Switch container ({src.name}) with user keys -> {extract_root} ...")
         extract_root.mkdir(parents=True, exist_ok=True)

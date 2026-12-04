@@ -445,3 +445,17 @@ def test_resolve_sdk_from_appimage_out_dir_and_apply_artwork(
 
 
 
+
+
+def test_appimage_desktop_icon_matches_gui_master(tmp_path):
+    from PIL import Image
+    from builder import BUILDER_ICON
+    from scripts.make_appimage import _write_icon
+
+    path = _write_icon(tmp_path)
+    assert path.read_bytes() == (tmp_path / ".DirIcon").read_bytes()
+    with Image.open(BUILDER_ICON) as master, Image.open(path) as linux_icon:
+        assert master.size == (1024, 1024)
+        assert master.getpixel((0, 0))[3] == 0
+        expected = master.resize((256, 256), Image.Resampling.LANCZOS)
+        assert linux_icon.tobytes() == expected.tobytes()
