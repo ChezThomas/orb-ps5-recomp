@@ -88,7 +88,7 @@ def make_release(out: Path, runtime: Path | None, wheels: Path | None) -> Path:
         with (contents / "Info.plist").open("wb") as fp:
             plistlib.dump({
                 "CFBundleExecutable": "Builder", "CFBundleIconFile": icon.name,
-                "CFBundleIdentifier": "io.github.zenkhalil.orb-ps5-recomp.builder",
+                "CFBundleIdentifier": "io.github.cloudiny.orb-ps5-recomp.builder",
                 "CFBundleName": APP_NAME, "CFBundlePackageType": "APPL",
                 "CFBundleShortVersionString": __version__, "CFBundleVersion": __version__,
                 "LSMinimumSystemVersion": "14.4", "NSHighResolutionCapable": True,

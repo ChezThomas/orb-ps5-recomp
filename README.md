@@ -87,13 +87,13 @@
 
 ### 1. Open the Builder
 
-These steps use this fork’s desktop preview. Choose the file for your computer from the supplied review files, or from [this fork’s releases](https://github.com/ZenKhalil/orb-ps5-recomp/releases) once published. The [original upstream Linux release](https://github.com/Cloudiny/orb-ps5-recomp/releases/tag/v0.2.1-ps5) has an earlier interface.
+Download the Builder for your platform from **[GitHub Releases](https://github.com/Cloudiny/orb-ps5-recomp/releases)** (or package it from source below).
 
 | Computer | Steps |
 |---|---|
-| Apple Silicon Mac, macOS 14.4+ | Extract `PS5OrbitalsBuilder-v0.2.1-macos-arm64.zip`, move **PS5 Orbitals Builder.app** to Applications, and double-click it. Python and Qt are included. The preview is ad-hoc signed. A downloaded copy may be blocked by Gatekeeper pending Developer ID signing and notarization. |
-| Windows x64 | Right-click `PS5OrbitalsBuilder-v0.2.1-windows-x64.zip` and choose **Extract All**. Open the extracted folder and double-click **PS5 Orbitals Builder.exe**. Keep the executable, `runtime`, and `project` together. Python and Qt are included. |
-| Linux x86-64 | Install Python 3, PyQt6, and Pillow. Open a terminal in the download folder, run `chmod +x PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`, then `./PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`. |
+| Apple Silicon Mac, macOS 14.4+ | Extract `PS5OrbitalsBuilder-v0.2.2-macos-arm64.zip` (when available, or build from source via `python3 scripts/make_macos_release.py`), move **PS5 Orbitals Builder.app** to Applications, and double-click it. Python and Qt are included. The macOS app is ad-hoc signed, so Gatekeeper may require allowing it locally. |
+| Windows x64 | Right-click `PS5OrbitalsBuilder-v0.2.2-windows-x64.zip` and choose **Extract All**. Open the extracted folder and double-click **PS5 Orbitals Builder.exe**. Keep the executable, `runtime`, and `project` together. Python and Qt are included. |
+| Linux x86-64 | Install Python 3, PyQt6, and Pillow. Open a terminal in the download folder, run `chmod +x PS5OrbitalsBuilder-v0.2.2-linux-x64.AppImage`, then `./PS5OrbitalsBuilder-v0.2.2-linux-x64.AppImage`. |
 
 You can open the desktop app, review settings, and run **Verify Kit** before connecting a PS5. Linux x86-64 is the documented host for a full title build. A Linux SDK contains Linux executables. If that is the kit you have, run the Linux build instructions on a Linux x86-64 system. Full title builds on native macOS and Windows are unverified.
 
@@ -167,7 +167,7 @@ pipeline is currently tested on Linux x86-64.
 
 ```bash
 # Check environment readiness
-./out/PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage --check --lang en
+./out/PS5OrbitalsBuilder-v0.2.2-linux-x64.AppImage --check --lang en
 
 # Full build from scratch + offline shader pre-translation + .ffpkg packaging
 python3 -m builder.cli --build \
