@@ -126,6 +126,24 @@ python3 scripts/make_appimage.py
 
 ---
 
+## Launch the desktop GUI on macOS
+
+From a source checkout on your Mac, run the following commands to create a
+Python environment and generate a Finder launcher.
+
+```bash
+python3 -m venv out/macos-venv
+out/macos-venv/bin/python -m pip install PyQt6 Pillow
+out/macos-venv/bin/python scripts/make_macos_launcher.py
+open "out/PS5 Orbitals Builder.app"
+```
+
+Keep the app in `out/` and use a Finder alias to launch it from elsewhere.
+The GUI and its child scripts use the Python environment you selected during
+setup. Use **Verify Kit** to check local dependencies without game files or a
+console. Full title builds require a compatible SDK and host tools. The build
+pipeline is currently tested on Linux x86-64.
+
 ## Command-Line Usage (CLI)
 
 ```bash
