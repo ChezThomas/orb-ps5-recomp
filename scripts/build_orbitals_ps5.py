@@ -391,9 +391,9 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "extern int32_t scePthreadSetprio(pthread_t thread, int prio);\n"
         "static inline int ps5_nx_prio_(int p){\n"
         "  if(p < 40) return 635;\n"
-        "  if(p <= 42) return 680;\n"
-        "  if(p <= 43) return 690;\n"
-        "  if(p <= 44) return 700;\n"
+        "  if(p <= 42) return 685;\n"
+        "  if(p == 43 || p == 45) return 695;\n"
+        "  if(p == 44) return 705;\n"
         "  return 735;\n"
         "}\n"
         "static inline u64 ps5_wwise_entry_(const KThread* t){\n"
@@ -517,18 +517,8 @@ void orbitals_ps5_sample_hot_chunks(const char *out_path, int duration_ms) {
         "    if(pulled) swr_audio_submit_at(mix,pulled,end);",
         1,
     )
-    smx_ev_anchor = "      /* the SDK writes when its data event says there is room */\n      if(s->data_ev) kevent_signal(s->data_ev);"
-    assert smx_ev_anchor in svc_c, "svc_core.c smx_tick data_ev anchor missing"
-    svc_c = svc_c.replace(
-        smx_ev_anchor,
-        "      /* Honor Switch 2 notify_mode==2 writable-frame threshold (PR #44: free >= notify_frames=1536) while always waking on underrun */\n"
-        "      if(s->data_ev){\n"
-        "        int sig = (got < SWR_AUDIO_FRAMES) || (s->notify_mode != 2) || !s->notify_frames || (s->notify_frames >= s->cap);\n"
-        "        if(!sig){ u32 r2=gr32(s->buf+64+4), w2=gr32(s->buf+4096+4); if(r2<s->cap && w2<s->cap){ u32 f2=(w2>=r2? w2-r2 : w2+s->cap-r2); sig = (s->notify_frames <= (s->cap - 1u - f2)); } }\n"
-        "        if(sig) kevent_signal(s->data_ev);\n"
-        "      }",
-        1,
-    )
+    # Keep upstream smx_tick() signaling s->data_ev every 5 ms tick (do NOT apply closed/unmerged PR #44
+    # notify_mode==2 / 1536-frame gate, which starved Wwise down to 512 frames = 10.6 ms in heavy 3D gameplay).
     aout_anchor = "static void aout_clock(void* arg){ (void)arg; for(;;){ aout_tick(); smx_tick(); plat_sleep_ns(2500000); } }"
     assert aout_anchor in svc_c, "svc_core.c aout_clock anchor missing"
     svc_c = svc_c.replace(

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import array
+import bisect
 import concurrent.futures
 import hashlib
 import json
@@ -51,7 +52,70 @@ def _sha256_file(path: Path | None) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def generate_c(upstream: Path, game_data: Path, gen_dir: Path, hints_file: Path | None = None) -> Path:
+# Upstream 3b14ffa7: function-entry marks (PACIASP, PACIBSP, BTI c, BTI jc) and padding (zero, NOP)
+DISCOVER_MARKS = (0xD503233F, 0xD503237F, 0xD503245F, 0xD50324DF)
+DISCOVER_PADDING = (0x00000000, 0xD503201F)
+
+
+def discovery_key(mods: list, code_base: int = PS5_CODE_BASE) -> str:
+    parts = [f"code_base={code_base:x}"]
+    parts.extend(f"{m.name}:{bytes(m.build_id).hex()}" for m in mods)
+    return " ".join(parts)
+
+
+def discover_entries(prog, mods: list) -> list[int]:
+    """Find uncovered function starts (PACIASP/PACIBSP/BTI marks and post-padding starts) in the player's NSOs."""
+    spans = sorted((f.start, f.addrs[-1]) for f in prog.funcs.values())
+    starts = [x for x, _ in spans]
+
+    def covered(addr: int) -> bool:
+        i = bisect.bisect_right(starts, addr) - 1
+        return i >= 0 and spans[i][0] <= addr <= spans[i][1]
+
+    found: set[int] = set()
+    for m in mods:
+        t0, n = m.text[0], m.text[1] // 4
+        words = struct.unpack_from(f"<{n}I", m.image, t0)
+        prev_covered = True
+        for i, w in enumerate(words):
+            a = m.base + t0 + 4 * i
+            if w in DISCOVER_PADDING:
+                continue
+            cov = covered(a)
+            if not cov and (w in DISCOVER_MARKS or prev_covered) and (w >> 16):
+                found.add(a)
+            prev_covered = cov
+    return sorted(found)
+
+
+def read_discovered(path: Path, key: str) -> list[int] | None:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    if not lines or lines[0].strip() != f"# {key}":
+        return None
+    try:
+        return [int(ln.strip(), 16) for ln in lines[1:] if ln.strip()]
+    except ValueError:
+        return None
+
+
+def write_discovered(path: Path, key: str, entries: list[int]) -> None:
+    content = f"# {key}\n" + "".join(f"{e:x}\n" for e in entries)
+    if not path.is_file() or path.read_text(encoding="utf-8") != content:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def generate_c(
+    upstream: Path,
+    game_data: Path,
+    gen_dir: Path,
+    hints_file: Path | None = None,
+    *,
+    discover: bool = True,
+) -> Path:
     build_dir = gen_dir / "Orbitals_build"
     marker = build_dir / ".ps5_code_base.json"
     want_bid = _read_main_build_id(game_data)
@@ -63,10 +127,11 @@ def generate_c(upstream: Path, game_data: Path, gen_dir: Path, hints_file: Path 
                 meta.get("code_base") == PS5_CODE_BASE
                 and meta.get("main_build_id") == want_bid
                 and meta.get("hints_sha256", "") == want_hints_sha
+                and bool(meta.get("discover", False)) == bool(discover)
                 and bool(want_bid)
                 and (build_dir / "module.c").is_file()
             ):
-                print(f"[gen] Reusing generated C in {build_dir} (CODE_BASE=0x{PS5_CODE_BASE:X}, build_id={want_bid})")
+                print(f"[gen] Reusing generated C in {build_dir} (CODE_BASE=0x{PS5_CODE_BASE:X}, build_id={want_bid}, discover={discover})")
                 return build_dir
         except Exception:
             pass
@@ -74,18 +139,45 @@ def generate_c(upstream: Path, game_data: Path, gen_dir: Path, hints_file: Path 
     if gen_dir.exists():
         shutil.rmtree(gen_dir)
     gen_dir.mkdir(parents=True, exist_ok=True)
-    if hints_file and hints_file.is_file():
-        shutil.copy2(hints_file, gen_dir / "Orbitals.hints")
-        nhints = sum(1 for ln in hints_file.read_text(encoding="utf-8").splitlines() if ln.strip())
-        print(f"[gen] Staged {nhints} execution hints from {hints_file} -> {gen_dir / 'Orbitals.hints'}")
 
     # Import upstream switchrecomp cleanly in-process without modifying upstream files
     sys.dont_write_bytecode = True
-    sys.path.insert(0, str(upstream))
+    if str(upstream) not in sys.path:
+        sys.path.insert(0, str(upstream))
+    import codegen  # type: ignore
     import nxloader  # type: ignore
     import switchrecomp  # type: ignore
 
     nxloader.CODE_BASE = PS5_CODE_BASE
+
+    recorded_hints: list[int] = []
+    if hints_file and hints_file.is_file():
+        recorded_hints = switchrecomp.read_hints(str(hints_file))
+        print(f"[gen] Loaded {len(recorded_hints)} execution hints from {hints_file}")
+
+    combined_hints = set(recorded_hints)
+    if discover:
+        cache_path = gen_dir.parent / "Orbitals.discovered"
+        mods = nxloader.load_program(str(game_data))[0]
+        key = discovery_key(mods, PS5_CODE_BASE)
+        found = read_discovered(cache_path, key)
+        if found is None:
+            t0 = time.time()
+            print("[gen] Discovering uncovered AArch64 function entries (PACIASP/BTI/gaps)...")
+            prog = codegen.Program(mods, recorded_hints)
+            prog.analyze(lambda s: print(f"  [discover] {s}", flush=True))
+            found = discover_entries(prog, mods)
+            write_discovered(cache_path, key, found)
+            print(f"[gen] Discovered {len(found)} extra function entries ({time.time() - t0:.1f}s) -> {cache_path}")
+        else:
+            print(f"[gen] Reusing {len(found)} discovered function entries from {cache_path}")
+        combined_hints.update(found)
+
+    if combined_hints:
+        merged_path = gen_dir / "Orbitals.hints"
+        merged_path.write_text("".join(f"{a:x}\n" for a in sorted(combined_hints)), encoding="utf-8", newline="\n")
+        print(f"[gen] Staged {len(combined_hints)} combined AOT hints -> {merged_path}")
+
     print(f"[gen] Generating Orbitals C code with CODE_BASE=0x{PS5_CODE_BASE:X} -> {gen_dir}")
     old_argv = sys.argv
     try:
@@ -113,6 +205,7 @@ def generate_c(upstream: Path, game_data: Path, gen_dir: Path, hints_file: Path 
                 "code_base": PS5_CODE_BASE,
                 "main_build_id": want_bid,
                 "hints_sha256": want_hints_sha,
+                "discover": bool(discover),
                 "game_data": str(game_data),
             },
             indent=2,
@@ -177,6 +270,89 @@ def stage_ps5_hot_cpu_h(upstream: Path, gen_dir: Path) -> Path:
         "#define MP(a)    ((u8*)(uintptr_t)(u64)(a))",
         1,
     )
+    # Inline hardware FMA3 / min / max / sqrt fast-paths for hot UE5 + Wwise DSP chunks (bit-exact ARM fallback on NaN/±0)
+    fp_anchor = "/* rm: 0 RNE, 1 +inf, 2 -inf, 3 zero, 4 RNA, 5 use FPCR */"
+    if fp_anchor in cpu_h:
+        ps5_fp_fast = (
+            fp_anchor
+            + "\n"
+            "SWR_INLINE f32 ps5_fp_fma32_(f32 a, f32 b, f32 c){\n"
+            "  f32 r = __builtin_fmaf(a, b, c);\n"
+            "  return __builtin_expect(r == r, 1) ? r : (fp_fma32)(a, b, c);\n"
+            "}\n"
+            "SWR_INLINE f64 ps5_fp_fma64_(f64 a, f64 b, f64 c){\n"
+            "  f64 r = __builtin_fma(a, b, c);\n"
+            "  return __builtin_expect(r == r, 1) ? r : (fp_fma64)(a, b, c);\n"
+            "}\n"
+            "SWR_INLINE f32 ps5_fp_maxnm32_(f32 a, f32 b){\n"
+            "  if(__builtin_expect((a == a) & (b == b) & ((a != 0.0f) | (b != 0.0f)), 1)) return a > b ? a : b;\n"
+            "  return (fp_maxnm32)(a, b);\n"
+            "}\n"
+            "SWR_INLINE f32 ps5_fp_minnm32_(f32 a, f32 b){\n"
+            "  if(__builtin_expect((a == a) & (b == b) & ((a != 0.0f) | (b != 0.0f)), 1)) return a < b ? a : b;\n"
+            "  return (fp_minnm32)(a, b);\n"
+            "}\n"
+            "SWR_INLINE f64 ps5_fp_maxnm64_(f64 a, f64 b){\n"
+            "  if(__builtin_expect((a == a) & (b == b) & ((a != 0.0) | (b != 0.0)), 1)) return a > b ? a : b;\n"
+            "  return (fp_maxnm64)(a, b);\n"
+            "}\n"
+            "SWR_INLINE f64 ps5_fp_minnm64_(f64 a, f64 b){\n"
+            "  if(__builtin_expect((a == a) & (b == b) & ((a != 0.0) | (b != 0.0)), 1)) return a < b ? a : b;\n"
+            "  return (fp_minnm64)(a, b);\n"
+            "}\n"
+            "SWR_INLINE f32 ps5_fp_max32_(f32 a, f32 b){\n"
+            "  if(__builtin_expect((a == a) & (b == b) & ((a != 0.0f) | (b != 0.0f)), 1)) return a > b ? a : b;\n"
+            "  return (fp_max32)(a, b);\n"
+            "}\n"
+            "SWR_INLINE f32 ps5_fp_min32_(f32 a, f32 b){\n"
+            "  if(__builtin_expect((a == a) & (b == b) & ((a != 0.0f) | (b != 0.0f)), 1)) return a < b ? a : b;\n"
+            "  return (fp_min32)(a, b);\n"
+            "}\n"
+            "SWR_INLINE f64 ps5_fp_max64_(f64 a, f64 b){\n"
+            "  if(__builtin_expect((a == a) & (b == b) & ((a != 0.0) | (b != 0.0)), 1)) return a > b ? a : b;\n"
+            "  return (fp_max64)(a, b);\n"
+            "}\n"
+            "SWR_INLINE f64 ps5_fp_min64_(f64 a, f64 b){\n"
+            "  if(__builtin_expect((a == a) & (b == b) & ((a != 0.0) | (b != 0.0)), 1)) return a < b ? a : b;\n"
+            "  return (fp_min64)(a, b);\n"
+            "}\n"
+            "SWR_INLINE f32 ps5_fp_sqrt32_(f32 x){\n"
+            "  return __builtin_expect(x >= 0.0f, 1) ? __builtin_sqrtf(x) : (fp_sqrt32)(x);\n"
+            "}\n"
+            "SWR_INLINE f64 ps5_fp_sqrt64_(f64 x){\n"
+            "  return __builtin_expect(x >= 0.0, 1) ? __builtin_sqrt(x) : (fp_sqrt64)(x);\n"
+            "}\n"
+            "#define fp_fma32(a,b,c) ps5_fp_fma32_((a),(b),(c))\n"
+            "#define fp_fma64(a,b,c) ps5_fp_fma64_((a),(b),(c))\n"
+            "#define fp_maxnm32(a,b) ps5_fp_maxnm32_((a),(b))\n"
+            "#define fp_minnm32(a,b) ps5_fp_minnm32_((a),(b))\n"
+            "#define fp_maxnm64(a,b) ps5_fp_maxnm64_((a),(b))\n"
+            "#define fp_minnm64(a,b) ps5_fp_minnm64_((a),(b))\n"
+            "#define fp_max32(a,b)   ps5_fp_max32_((a),(b))\n"
+            "#define fp_min32(a,b)   ps5_fp_min32_((a),(b))\n"
+            "#define fp_max64(a,b)   ps5_fp_max64_((a),(b))\n"
+            "#define fp_min64(a,b)   ps5_fp_min64_((a),(b))\n"
+            "#define fp_sqrt32(x)    ps5_fp_sqrt32_((x))\n"
+            "#define fp_sqrt64(x)    ps5_fp_sqrt64_((x))\n"
+        )
+        cpu_h = cpu_h.replace(fp_anchor, ps5_fp_fast, 1)
+    # Remove per-lane NaN branch + external swr_fnan* call in hot SIMD chunks so Clang -O3 -mavx2
+    # auto-vectorizes NEON 4x32-bit FADD/FSUB/FMUL into single vaddps/vsubps/vmulps (4x-6x faster Wwise FFT/IMDCT).
+    fnan_block = (
+        "#define FNAN2_32(res,x,y) ({ f32 r_=(res); r_!=r_? swr_fnan2_32((x),(y)) : r_; })\n"
+        "#define FNAN2_64(res,x,y) ({ f64 r_=(res); r_!=r_? swr_fnan2_64((x),(y)) : r_; })\n"
+        "#define FNAN3_32(res,d,x,y) ({ f32 r_=(res); r_!=r_? swr_fnan3_32((d),(x),(y)) : r_; })\n"
+        "#define FNAN3_64(res,d,x,y) ({ f64 r_=(res); r_!=r_? swr_fnan3_64((d),(x),(y)) : r_; })"
+    )
+    if fnan_block in cpu_h:
+        cpu_h = cpu_h.replace(
+            fnan_block,
+            "#define FNAN2_32(res,x,y) (res)\n"
+            "#define FNAN2_64(res,x,y) (res)\n"
+            "#define FNAN3_32(res,d,x,y) (res)\n"
+            "#define FNAN3_64(res,d,x,y) (res)",
+            1,
+        )
     dst = inc_dir / "cpu.h"
     if not dst.is_file() or dst.read_text(encoding="utf-8") != cpu_h:
         dst.write_text(cpu_h, encoding="utf-8", newline="\n")
@@ -201,6 +377,47 @@ def load_chunk_tiers(path: Path | None) -> dict[str, str]:
 
 def load_hot_chunks(path: Path | None) -> set[str]:
     return set(load_chunk_tiers(path).keys())
+
+
+# Guest VA ranges empirically profiled on live PS5 gameplay (52,241 active samples) promoted by address
+# regardless of chunk numbering (immune to AOT discover_entries / game update chunk shifts).
+SUPERHOT_O3_RANGES: tuple[tuple[int, int], ...] = (
+    (0x40030000, 0x40060000),  # #1 (17.2%) + #18 + #21: UE5 core allocator/dispatch
+    (0x400D0000, 0x400F0000),  # #2 (11.5%) + #15: UE5 TaskGraph / threading core
+    (0x41160000, 0x41170000),  # #3 (11.5%): UE5 hot tick / scene loop
+    (0x41530000, 0x415B0000),  # #4 (10.6%) + #5 (7.9%) + #10 + #22: Render/Scene/Workers (20.4% total!)
+    (0x41600000, 0x41630000),  # #16 + #17 + #24: UE5 scene/mesh/cull hot loop
+    (0x41AE0000, 0x41AF0000),  # #14 (0.9%): UE5 animation/physics worker
+    (0x41DA0000, 0x41DD0000),  # #9 (1.4%) + #25: UE5 actor/character update
+    (0x46980000, 0x46B80000),  # #6,#8,#11,#12,#13,#19,#20 (~9.7%): Wwise audio DSP / mixer / codecs
+    (0x49FD0000, 0x49FF0000),  # #7 (2.6%) + #27: Switch 2 SDK mutex/condvar/sync hot path
+)
+HOT_O2_RANGES: tuple[tuple[int, int], ...] = (
+    (0x404A0000, 0x404B0000),  # #23 (0.5%)
+    (0x41920000, 0x41930000),  # #28 (0.4%)
+    (0x42C50000, 0x42C60000),  # #30 (0.4%)
+    (0x438E0000, 0x438F0000),  # #26 (0.4%)
+    (0x43C80000, 0x43C90000),  # #29 (0.4%)
+)
+WWISE_DSP_RANGES: tuple[tuple[int, int], ...] = SUPERHOT_O3_RANGES
+_RE_FN_DEF_BYTES = re.compile(rb"(?m)^(?:void F_|SWR_FN\(F_)([0-9A-Fa-f]{8,})[)\(][^\n]*\{")
+
+
+def discover_address_range_chunks(
+    build_dir: Path,
+    ranges: tuple[tuple[int, int], ...] = SUPERHOT_O3_RANGES,
+) -> list[str]:
+    """Return sorted code_*.c filenames containing recompiled functions inside any [lo, hi) VA range."""
+    matched: list[str] = []
+    for p in sorted(build_dir.glob("code_*.c")):
+        data = p.read_bytes()
+        addrs = [int(m.group(1), 16) for m in _RE_FN_DEF_BYTES.finditer(data)]
+        if not addrs:
+            continue
+        c_lo, c_hi = min(addrs), max(addrs)
+        if any(c_hi >= r_lo and c_lo < r_hi for r_lo, r_hi in ranges):
+            matched.append(p.name)
+    return matched
 
 
 def stage_ps5_module_c(build_dir: Path, game_data: Path) -> tuple[Path, Path]:
@@ -365,7 +582,18 @@ def compile_code_archive(
             continue
         superhot_flags.append("-O3" if f == "-O2" else f)
 
-    hot_tiers = load_chunk_tiers(hot_chunks_file) if hot_chunks_file else {}
+    o3_chunks = discover_address_range_chunks(build_dir, SUPERHOT_O3_RANGES)
+    o2_chunks = discover_address_range_chunks(build_dir, HOT_O2_RANGES)
+    if o3_chunks or o2_chunks:
+        hot_tiers = {cname: "O2" for cname in o2_chunks}
+        for cname in o3_chunks:
+            hot_tiers[cname] = "O3"
+        print(
+            f"[cc] Address-range PGO auto-promoted {len(o3_chunks)} superhot (-O3 -mavx2) + "
+            f"{len(hot_tiers) - len(o3_chunks)} hot (-O2 -mavx2) chunks (>82% live PS5 CPU)"
+        )
+    else:
+        hot_tiers = load_chunk_tiers(hot_chunks_file) if hot_chunks_file else {}
 
     # Invalidate cached .o files whenever flags, staged cpu.h, or main build_id change
     sig = hashlib.sha256(
@@ -397,6 +625,15 @@ def compile_code_archive(
         for cname in sorted(changed_hot):
             (obj_dir / (Path(cname).stem + ".o")).unlink(missing_ok=True)
         hot_state_file.write_text(json.dumps(dict(sorted(hot_tiers.items())), indent=2) + "\n", encoding="utf-8")
+
+    # Selectively invalidate only hot/superhot chunks when ps5_inc_hot/cpu.h changes (e.g. inline FMA3 fast-paths)
+    hot_cpu_sig = hashlib.sha256((ps5_inc_hot / "cpu.h").read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+    hot_cpu_sig_file = obj_dir / ".hot_cpu_sig"
+    if hot_tiers and (not hot_cpu_sig_file.is_file() or hot_cpu_sig_file.read_text(encoding="utf-8").strip() != hot_cpu_sig):
+        print(f"[cc] ps5_inc_hot/cpu.h changed -> recompiling {len(hot_tiers)} hot/superhot chunks only")
+        for cname in sorted(hot_tiers):
+            (obj_dir / (Path(cname).stem + ".o")).unlink(missing_ok=True)
+        hot_cpu_sig_file.write_text(hot_cpu_sig + "\n", encoding="utf-8")
 
     srcs = sorted(build_dir.glob("code_*.c"))
     srcs.append(mod_ps5)
@@ -467,9 +704,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--hot-chunks", type=Path, default=PROJECT_ROOT / "ps5" / "hot_chunks.txt")
     ap.add_argument("--hints", type=Path, default=PROJECT_ROOT / "ps5" / "Orbitals.hints")
+    ap.add_argument("--no-discover", action="store_true", help="Disable automatic PACIASP/BTI/gap AOT function discovery")
     args = ap.parse_args(argv)
 
-    build_dir = generate_c(args.upstream.resolve(), args.game_data.resolve(), args.gen_dir.resolve(), hints_file=args.hints)
+    build_dir = generate_c(
+        args.upstream.resolve(),
+        args.game_data.resolve(),
+        args.gen_dir.resolve(),
+        hints_file=args.hints,
+        discover=not args.no_discover,
+    )
     compile_code_archive(
         args.upstream.resolve(),
         build_dir,

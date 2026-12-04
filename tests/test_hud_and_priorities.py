@@ -72,9 +72,9 @@ def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool() -> None:
     assert "ps5_wwise_entry_" in build_rt
     assert "ps5_thread_prio_" in build_rt
     assert "if(p < 40) return 635;" in build_rt
-    assert "if(p <= 42) return 680;" in build_rt
-    assert "if(p <= 43) return 690;" in build_rt
-    assert "if(p <= 44) return 700;" in build_rt
+    assert "if(p <= 42) return 685;" in build_rt
+    assert "if(p == 43 || p == 45) return 695;" in build_rt
+    assert "if(p == 44) return 705;" in build_rt
     assert "return 735;" in build_rt
     assert "scePthreadSetprio(pthread_self(), 635)" in build_rt
     assert "q->count < q->reserve ? 0.992 : 1.0" in build_rt
@@ -188,3 +188,62 @@ def test_native_ps5_vulkan_framegen_wired() -> None:
     assert "APPLY / CHANGE" in hud_c
     assert "orbitals_fg_ps5.c" in build_nvn
     assert "orbitals_fg_record(" in build_nvn
+
+
+def test_upstream_audio_unthrottled_and_btex_view_and_aot_discovery(tmp_path: Path) -> None:
+    import struct
+    import sys
+    from types import SimpleNamespace
+
+    build_rt = (ROOT / "scripts" / "build_orbitals_ps5.py").read_text(encoding="utf-8")
+    build_nvn = (ROOT / "scripts" / "build_nvn_ps5.py").read_text(encoding="utf-8")
+
+    # PR #44 notify_mode==2 gate must NOT be present (starves Wwise down to 512 frames = 10.6 ms)
+    assert "s->notify_mode != 2" not in build_rt
+    # Upstream #31 (67fddf15): buffer texture sampled as image -> btex_view (Deep Matter Caves laser)
+    assert "static VkImageView btex_view(" in build_nvn
+    assert "return btex_view(&r, b, layout);" in build_nvn
+
+    # Upstream 3b14ffa7: discover_entries finds PACIASP/BTI/post-padding uncovered functions
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import gen_orbitals_code_ps5 as genc
+
+    # Build a tiny fake NSO text section:
+    # [0] covered func (0x40000000..0x40000004)
+    # [2] NOP padding
+    # [3] uncovered PACIASP (0xd503233f) at 0x4000000c
+    # [4] uncovered body insn (0xd65f03c0 RET) at 0x40000010 (prev not covered, not mark -> not added)
+    # [5] zero padding
+    # [6] uncovered BTI c (0xd503245f) at 0x40000018
+    words = [0x910003FD, 0xD65F03C0, 0xD503201F, 0xD503233F, 0xD65F03C0, 0x00000000, 0xD503245F]
+    img = struct.pack(f"<{len(words)}I", *words)
+    mod = SimpleNamespace(name="main", build_id=b"\xaa\xbb", base=0x40000000, text=(0, len(img)), image=img)
+    prog = SimpleNamespace(funcs={0x40000000: SimpleNamespace(start=0x40000000, addrs=[0x40000000, 0x40000004])})
+    found = genc.discover_entries(prog, [mod])
+    assert found == [0x4000000C, 0x40000018], f"Unexpected discovered entries: {[hex(x) for x in found]}"
+
+    key = genc.discovery_key([mod], 0x40000000)
+    cache = tmp_path / "Orbitals.discovered"
+    genc.write_discovered(cache, key, found)
+    assert genc.read_discovered(cache, key) == found
+    assert genc.read_discovered(cache, key + " mismatch") is None
+
+    # Address-range Wwise DSP auto-promotion works regardless of chunk numbering
+    bdir = tmp_path / "Orbitals_build"
+    bdir.mkdir()
+    (bdir / "code_755.c").write_text("void F_457FFF50(CPU* RESTRICT c, u64 e){\n}\n", encoding="utf-8")
+    (bdir / "code_909.c").write_text("void F_46A0E814(CPU* RESTRICT c, u64 e){\n}\n", encoding="utf-8")
+    (bdir / "code_910.c").write_text("SWR_FN(F_46A3078C)\n", encoding="utf-8")
+    assert genc.discover_address_range_chunks(bdir) == ["code_909.c"]
+    (bdir / "code_910.c").write_text("SWR_FN(F_46A3078C){\n}\n", encoding="utf-8")
+    assert genc.discover_address_range_chunks(bdir) == ["code_909.c", "code_910.c"]
+
+    # Hot cpu.h inlines hardware FMA3 / min / max / sqrt fast-paths with bit-exact ARM fallback
+    hot_inc = genc.stage_ps5_hot_cpu_h(ROOT / "third_party" / "upstream", tmp_path / "gen")
+    hot_cpu = (hot_inc / "cpu.h").read_text(encoding="utf-8")
+    assert "ps5_fp_fma32_" in hot_cpu
+    assert "__builtin_fmaf" in hot_cpu
+    assert "#define fp_fma32(a,b,c) ps5_fp_fma32_((a),(b),(c))" in hot_cpu
+    assert "ps5_fp_maxnm32_" in hot_cpu
+    assert "ps5_fp_sqrt32_" in hot_cpu
+    assert "#define FNAN2_32(res,x,y) (res)" in hot_cpu

@@ -283,7 +283,7 @@ def run_full_build(
     )
     title_dir.mkdir(parents=True, exist_ok=True)
 
-    emit(15, "[2/7] Recompiling AArch64 -> C & cross-compiling (-Os + 28,175 AOT hints)...")
+    emit(15, "[2/7] Recompiling AArch64 -> C & cross-compiling (-Os + AOT auto-discovery)...")
     subprocess.run(
         [
             sys.executable,
