@@ -424,7 +424,12 @@ void video_poll(void) {
                     m.accel[1] = d.acceleration.y * 9.80665f;
                     m.accel[2] = d.acceleration.z * 9.80665f;
                     u16 zl = (u16)((uint32_t)d.l2 * 128u);
-                    orbitals_gyro_pad(s, (u32)(s + 1), 0x054Cu, 0x0CE6u, 0u, zl, &m, 1, 1, 1);
+                    /* The gyro controls use SDL gamepad button indices. */
+                    u32 buttons = 0;
+                    if (d.buttons & PS5_BTN_L3)       buttons |= 1u << 7;
+                    if (d.buttons & PS5_BTN_R3)       buttons |= 1u << 8;
+                    if (d.buttons & PS5_BTN_TOUCHPAD) buttons |= 1u << 20;
+                    orbitals_gyro_pad(s, (u32)(s + 1), 0x054Cu, 0x0CE6u, buttons, zl, &m, 1, 1, 1);
                 }
             }
         }
