@@ -34,7 +34,7 @@ def test_deploy_inputs(tmp_path, title, monkeypatch, kind):
         for name in files:
             path = dump / "Game" / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
+            path.write_bytes(name.encode())
     elif kind == "partial":
         game_input = dump
         dump.mkdir()
@@ -80,3 +80,14 @@ def test_build_and_deploy_use_the_dump_returned_by_the_build(tmp_path, title, mo
     monkeypatch.setattr(cli, "run_full_build", build)
     monkeypatch.setattr(cli, "deploy_full_title", dry_run)
     assert cli.main(["--build", "--deploy-ftp", "localhost", "--dry-run", "--title-dir", str(title)]) == 0
+
+
+def test_deploy_rejects_empty_executable_in_partial_input(tmp_path, title):
+    game = tmp_path / "game"
+    (game / "exefs").mkdir(parents=True)
+    (game / "exefs/main").touch()
+    args = ["--deploy-ftp", "localhost", "--dry-run", "--title-dir", str(title), "--game-dir", str(game)]
+    with pytest.raises(ValueError, match="No valid exefs"):
+        cli.main(args)
+    (game / "exefs/main").write_bytes(b"partial executable")
+    assert cli.main(args) == 0
