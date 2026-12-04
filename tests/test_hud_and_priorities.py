@@ -15,7 +15,7 @@ def test_ps5_real_thread_priorities_wired() -> None:
     assert "scePthreadSetprio(pt, ps5_prio)" in win_h
     assert "ps5_prio = 655;" in win_h
     assert "ps5_prio = 665;" in win_h
-    assert "scePthreadSetprio(pthread_self(), 620)" in aud_c
+    assert "scePthreadSetprio(pthread_self(), 600)" in aud_c
     assert "ps5_nx_prio_" in build_rt
     assert "scePthreadSetprio(pthread_self(), 630)" in build_rt
     assert "ps5_wwise_boost_thunk" not in build_rt
@@ -83,7 +83,7 @@ def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool() -> None:
     assert "pread(fd,d,n,(off_t)(off-f->off))" in build_rt
     # Pre-primed PS5 audio ring with click-free decay
     aud_c = (ROOT / "ps5" / "orbitals_audio_ps5.c").read_text(encoding="utf-8")
-    assert "ORB_AUDIO_PRIME_FRAMES = 1024u" in aud_c
+    assert "ORB_AUDIO_PRIME_FRAMES = 512u" in aud_c
     # FrameGen hitch guard (no blocking sleep in present_fg_second)
     assert "fg_last_p1_ns" in build_nvn
     assert "present_fg_second()" in build_nvn
