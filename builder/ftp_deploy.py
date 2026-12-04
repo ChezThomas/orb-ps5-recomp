@@ -43,6 +43,17 @@ ALLOWED_REMOTE_PREFIXES: tuple[str, ...] = tuple(
     )
 )
 
+# The entry table maps offsets for the deployed executable. Rebuilding can change
+# either file without changing its length.
+RUNTIME_BUILD_PATHS = frozenset(
+    path
+    for root in SUPPORTED_STORAGE_ROOTS
+    for path in (
+        f"{root}/homebrew/{TITLE_ID}/eboot.bin",
+        f"{root}/orbitals-ps5/Orbitals_data/ent_table.bin",
+    )
+)
+
 PROTECTED_SAVE_PREFIX = f"{REMOTE_DATA_ROOT}/saves"
 PROTECTED_SAVE_PREFIXES: tuple[str, ...] = tuple(f"{root}/orbitals-ps5/saves" for root in SUPPORTED_STORAGE_ROOTS)
 
@@ -175,7 +186,7 @@ def should_skip_by_size(
     (``Orbitals.ini``, ``param.json``, ``manifest.tsv``) are
     always uploaded so same-size updates are never skipped.
     """
-    if force or remote_size is None:
+    if force or remote_size is None or remote_path in RUNTIME_BUILD_PATHS:
         return False
     if local_size <= SIZE_SKIP_MIN_BYTES:
         return False
