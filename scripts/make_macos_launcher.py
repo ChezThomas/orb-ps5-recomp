@@ -36,10 +36,11 @@ def create_launcher(checkout: Path, python: Path, app: Path) -> None:
 unset CDPATH
 checkout={shlex.quote(checkout_path)}
 interpreter={shlex.quote(python_path)}
-if cd -P "$(dirname "$0")" && cd -P "./$checkout" && [ -f builder/gui.py ] && [ -x "$interpreter" ]; then
+if cd -P "$(dirname "$0")" && cd -P "./$checkout" &&
+    [ -f builder/gui.py ] && [ -f scripts/launch_macos_gui.py ] && [ -x "$interpreter" ]; then
     python="$PWD/$interpreter"
     export PATH="$(dirname "$python"):/opt/homebrew/bin:/usr/local/bin:$PATH"
-    exec "$python" -m builder.gui "$@"
+    exec "$python" scripts/launch_macos_gui.py "$@"
 fi
 /usr/bin/osascript -e 'display alert "Builder checkout or Python environment missing" message "Keep the app in its generated location or run scripts/make_macos_launcher.py again."'
 exit 1
