@@ -20,6 +20,7 @@ from builder.cli import (
     collect_readiness,
     default_shaders_dir,
     default_title_dir,
+    deploy_title_from_input,
     format_readiness,
     run_full_build,
 )
@@ -1635,7 +1636,7 @@ def _build_qt_classes() -> Any:
             title_dir, shader_dir = self._bundle_paths()
             ffpkg_path = title_dir.parent / f"{TITLE_ID}.ffpkg"
             game_txt = self.game_edit.text().strip()
-            game_dir = Path(game_txt) if game_txt and Path(game_txt).is_dir() else None
+            game_input = Path(game_txt) if game_txt else None
             self._set_busy(True, label="FTP Deploy...")
             if self.chk_ffpkg.isChecked() and ffpkg_path.is_file():
                 self._log(f"[ftp] Deploying {ffpkg_path.name} -> {host}:{port} ({self._active_storage.root}/homebrew/)...")
@@ -1649,12 +1650,12 @@ def _build_qt_classes() -> Any:
             else:
                 self._log(f"[ftp] Deploying {TITLE_ID} -> {host}:{port} ({self._active_storage.root})...")
                 worker = TaskWorker(
-                    deploy_full_title,
+                    deploy_title_from_input,
                     host,
                     port,
                     title_dir,
                     shader_cache_dir=shader_dir,
-                    game_dir=game_dir,
+                    game_input=game_input,
                     include_shaders=True,
                     include_ini=True,
                     include_romfs=True,
