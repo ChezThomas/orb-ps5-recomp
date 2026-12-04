@@ -33,6 +33,13 @@ SUPPORTED_STORAGE_ROOTS: tuple[str, ...] = (
     "/mnt/usb2",
 )
 
+TITLE_ARTWORK_NAMES = ("icon0.png", "pic0.dds", "pic1.dds")
+TITLE_ARTWORK_PATHS = frozenset(
+    f"{root}/homebrew/{TITLE_ID}/sce_sys/{name}"
+    for root in SUPPORTED_STORAGE_ROOTS
+    for name in TITLE_ARTWORK_NAMES
+)
+
 ALLOWED_REMOTE_PREFIXES: tuple[str, ...] = tuple(
     p
     for root in SUPPORTED_STORAGE_ROOTS
@@ -162,6 +169,11 @@ PLANNED_REMOTE_DIRS: tuple[str, ...] = (
 )
 
 
+def _always_upload(remote_path: str) -> bool:
+    # A new cover and the previous cover have the same size in fixed-resolution BC7.
+    return remote_path in TITLE_ARTWORK_PATHS or posixpath.basename(remote_path) in ALWAYS_UPLOAD_NAMES
+
+
 def should_skip_by_size(
     remote_path: str,
     local_size: int,
@@ -179,7 +191,7 @@ def should_skip_by_size(
         return False
     if local_size <= SIZE_SKIP_MIN_BYTES:
         return False
-    if posixpath.basename(remote_path) in ALWAYS_UPLOAD_NAMES:
+    if _always_upload(remote_path):
         return False
     return remote_size == local_size
 
@@ -450,7 +462,7 @@ def _build_full_upload_plan(
         (libc_prx, _assert_writable_remote(f"{title_remote}/sce_module/libc.prx")),
     ]
 
-    for art_name in ("icon0.png", "pic0.dds", "pic1.dds"):
+    for art_name in TITLE_ARTWORK_NAMES:
         art_path = title_dir / "sce_sys" / art_name
         if art_path.is_file():
             plan.append((art_path, _assert_writable_remote(f"{title_remote}/sce_sys/{art_name}")))
@@ -548,8 +560,7 @@ def deploy_full_title(
 
         for local_path, remote_path in plan:
             local_size = local_path.stat().st_size
-            basename = posixpath.basename(remote_path)
-            if not force and local_size > SIZE_SKIP_MIN_BYTES and basename not in ALWAYS_UPLOAD_NAMES:
+            if not force and local_size > SIZE_SKIP_MIN_BYTES and not _always_upload(remote_path):
                 remote_size = deployer.size_if_exists(remote_path)
                 if should_skip_by_size(remote_path, local_size, remote_size, force=force):
                     skipped.append(remote_path)
