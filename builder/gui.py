@@ -1608,7 +1608,7 @@ def _build_qt_classes() -> Any:
 
         def _on_verify(self) -> None:
             try:
-                report = collect_readiness()
+                report = collect_readiness(*self._bundle_paths())
                 self._log(format_readiness(report, lang=self._lang))
             except Exception as exc:
                 self._log(f"[err] Verify Kit failed: {exc}")

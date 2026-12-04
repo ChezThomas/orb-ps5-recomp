@@ -30,16 +30,15 @@ from builder.game_source import resolve_game_source
 UPSTREAM_ROOT = PROJECT_ROOT / "third_party" / "upstream"
 SDK_DIR = PROJECT_ROOT / "third_party" / "ps5-sdk"
 CAPS_PATH = PROJECT_ROOT / "docs" / "ps5_vk_caps.json"
-RUNTIME_ARCHIVE = PROJECT_ROOT / "build" / "runtime_ps5" / "liborbitals_rt_ps5.a"
-NVN_ARCHIVE = PROJECT_ROOT / "build" / "nvn_ps5" / "libnvn_ps5.a"
-CODE_ARCHIVE = PROJECT_ROOT / "build" / "game_obj_ps5" / "liborbitals_code_ps5.a"
-SHADER_PACK = PROJECT_ROOT / "build" / "shader_cache" / "orbitals_shaders.pack"
-VULKAN_EBOOT = PROJECT_ROOT / "out" / TITLE_ID / "eboot.bin"
 
 
 def is_appimage_mode() -> bool:
     """Return True when running inside the PS5OrbitalsBuilder AppImage."""
     return bool(os.environ.get("ORBITALS_APPIMAGE_ROOT", "").strip())
+
+
+def _build_work_root(title_dir: Path) -> Path:
+    return title_dir.parent / "_work" if is_appimage_mode() else PROJECT_ROOT / "build"
 
 
 def default_title_dir() -> Path:
@@ -136,7 +135,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "nvn": "Static NVN Vulkan backend (libnvn_ps5.a)",
         "code": "Recompiled guest code (liborbitals_code_ps5.a)",
         "shaders": "Indexed shader pack (orbitals_shaders.pack)",
-        "eboot": f"Signed FSELF (out/{TITLE_ID}/eboot.bin)",
+        "eboot": "Signed FSELF (eboot.bin)",
         "dotnet": "dotnet executable on PATH (runtime version unchecked)",
         "pyqt6": "PyQt6 (desktop GUI)",
         "ready": "READY",
@@ -161,7 +160,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "nvn": "Backend NVN Vulkan estático (libnvn_ps5.a)",
         "code": "Código recompilado (liborbitals_code_ps5.a)",
         "shaders": "Paquete indexado de shaders (orbitals_shaders.pack)",
-        "eboot": f"FSELF firmado (out/{TITLE_ID}/eboot.bin)",
+        "eboot": "FSELF firmado (eboot.bin)",
         "dotnet": "Ejecutable dotnet en PATH (versión del entorno de ejecución sin verificar)",
         "pyqt6": "PyQt6 (interfaz gráfica)",
         "ready": "LISTO",
@@ -180,18 +179,26 @@ MESSAGES: dict[str, dict[str, str]] = {
 }
 
 
-def collect_readiness() -> dict[str, Any]:
+def _file_status(path: Path) -> dict[str, Any]:
+    return {"ok": path.is_file(), "path": str(path)}
+
+
+def collect_readiness(title_dir: Path | None = None, shader_cache_dir: Path | None = None) -> dict[str, Any]:
+    title_dir = title_dir or default_title_dir()
+    shader_cache_dir = shader_cache_dir or default_shaders_dir()
+    shader_pack = shader_cache_dir if shader_cache_dir.is_file() else shader_cache_dir / "orbitals_shaders.pack"
+    work_root = _build_work_root(title_dir)
     sdk_dir = resolve_sdk_dir()
     upstream_root = resolve_upstream_root()
     return {
         "sdk": {"ok": _is_valid_sdk(sdk_dir), "path": str(sdk_dir)},
         "upstream": {"ok": _is_valid_upstream(upstream_root), "path": str(upstream_root)},
-        "caps": {"ok": CAPS_PATH.is_file(), "path": str(CAPS_PATH)},
-        "runtime": {"ok": RUNTIME_ARCHIVE.is_file(), "path": str(RUNTIME_ARCHIVE)},
-        "nvn": {"ok": NVN_ARCHIVE.is_file(), "path": str(NVN_ARCHIVE)},
-        "code": {"ok": CODE_ARCHIVE.is_file(), "path": str(CODE_ARCHIVE)},
-        "shaders": {"ok": SHADER_PACK.is_file(), "path": str(SHADER_PACK)},
-        "eboot": {"ok": VULKAN_EBOOT.is_file(), "path": str(VULKAN_EBOOT)},
+        "caps": _file_status(CAPS_PATH),
+        "runtime": _file_status(work_root / "runtime_ps5" / "liborbitals_rt_ps5.a"),
+        "nvn": _file_status(work_root / "nvn_ps5" / "libnvn_ps5.a"),
+        "code": _file_status(work_root / "game_obj_ps5" / "liborbitals_code_ps5.a"),
+        "shaders": _file_status(shader_pack),
+        "eboot": _file_status(title_dir / "eboot.bin"),
         "dotnet": {"ok": bool(shutil.which("dotnet")), "path": shutil.which("dotnet") or ""},
         "pyqt6": {"ok": importlib.util.find_spec("PyQt6") is not None, "path": "PyQt6"},
     }
@@ -273,7 +280,7 @@ def run_full_build(
     if src_path is None:
         raise ValueError("game_dir / game_input is required")
 
-    work_root = title_dir.parent / "_work" if is_appimage_mode() else (PROJECT_ROOT / "build")
+    work_root = _build_work_root(title_dir)
     emit(5, "[1/7] Extracting / verifying game dump (.nup / exefs + romfs)...")
     resolved_game = resolve_game_source(
         src_path,
@@ -464,7 +471,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         did_any = True
-        st = collect_readiness()
+        st = collect_readiness(args.title_dir, args.shader_cache_dir)
         print(json.dumps(st, indent=2) if args.json else format_readiness(st, args.lang))
 
     if args.show_layout:
