@@ -329,6 +329,19 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     # 7) svc_fs.c: isolate per-user PS5 saves + lock-free concurrent pread() + NOPEN 256
     fs_c = (rt / "svc_fs.c").read_text(encoding="utf-8")
     fs_c = '#include "orbitals_plat_ps5.h"\n#include <unistd.h>\n' + fs_c
+    # Keep each name's original index when sorting wide RomFS directories.
+    scan_sort = """    char** idx=malloc(sizeof(char*)*(n?n:1)); int m=0;
+    for(int i=0;i<n;i++) if(isdir[i]==(pass==0)) idx[m++]=names[i];
+    qsort(idx,m,sizeof(char*),cmpname);
+    for(int k=0;k<m;k++){ int i=0; while(names[i]!=idx[k]) i++;
+"""
+    fs_c = fs_c.replace(scan_sort, """    /* cmpname compares the first char * in each record. */
+    typedef struct { char *name; int index; } ScanEntry;
+    ScanEntry *idx=malloc(sizeof(*idx)*(n?n:1)); int m=0;
+    for(int i=0;i<n;i++) if(isdir[i]==(pass==0)) idx[m++]=(ScanEntry){names[i],i};
+    qsort(idx,m,sizeof(*idx),cmpname);
+    for(int k=0;k<m;k++){ int i=idx[k].index;
+""", 1)
     assert "#define NOPEN 48" in fs_c, "svc_fs.c NOPEN anchor missing"
     fs_c = fs_c.replace("#define NOPEN 48", "#define NOPEN 256", 1)
     rraw_anchor = "  if(rraw){ pm_lock(&g_romlock); int r=plat_pread(rraw,d,size,off); pm_unlock(&g_romlock); return r<0? -1 : 0; }"
