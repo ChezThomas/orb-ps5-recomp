@@ -217,16 +217,25 @@ def test_gui_retro_anime_hud_and_folder_file_controls(monkeypatch: pytest.Monkey
 
     app = pyqt6.QApplication.instance() or pyqt6.QApplication([])
     win = gui_mod.PS5OrbitalsBuilderWindow(lang="en", auto_connect_modal=False)
-    assert "#091421" in gui_mod.ORBITALS_STYLESHEET
-    assert "#4ca8ff" in gui_mod.ORBITALS_STYLESHEET
-    assert "#e82c22" in gui_mod.ORBITALS_STYLESHEET
+    assert not win.windowIcon().isNull()
+    assert all(win.stack.widget(i).widget().objectName() == "BuilderPage" for i in range(win.stack.count()))
     assert len(win.nav_buttons) == 3
     assert win.btn_browse_gdir.text() == "Folder"
-    assert win.btn_browse_nsp.text() == "Browse .nsp"
+    assert win.btn_browse_game.text() == "Choose file"
     assert not win.out_edit.text().startswith("/tmp/.mount_")
 
     win.set_language("es")
     assert win.btn_browse_gdir.text() == "Carpeta"
-    assert win.btn_browse_nsp.text() == "Elegir .nsp"
+    assert win.btn_browse_game.text() == "Elegir archivo"
     win.close()
     app.processEvents()
+
+
+@pytest.mark.parametrize("suffix", [".nsp", ".XCI"])
+def test_stock_builder_explains_raw_containers_even_with_keys(tmp_path, suffix):
+    game = tmp_path / ("Orbitals" + suffix)
+    game.touch()
+    keys = tmp_path / "prod.keys"
+    keys.touch()
+    with pytest.raises(RuntimeError, match=r"separate extractor.*\.nup.*exefs/ and romfs/"):
+        resolve_game_source(game, work_dir=tmp_path / "work", upstream_root=tmp_path, keys_path=keys)

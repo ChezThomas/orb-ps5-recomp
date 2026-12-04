@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from builder import PROJECT_ROOT, TITLE_ID, __version__
+from builder import BUILDER_ICON, PROJECT_ROOT, TITLE_ID, __version__
 from builder.artwork import ArtworkOptions, generate_orbitals_artwork
 from builder.bc7_dds import generate_ps5_home_dds
 from builder.cli import (
@@ -35,20 +35,20 @@ from builder.ftp_deploy import (
 # Retro-anime cosmic HUD palette (exact match to ps5/orbitals_hud_ps5.c)
 THEME_QSS = """
 QMainWindow, QDialog {
-    background-color: #091421;
-    color: #f4e6d8;
+    background-color: #101820;
+    color: #edf2f7;
     font-family: "Inter", "Noto Sans", "Segoe UI", sans-serif;
     font-size: 13px;
 }
 QWidget#Sidebar {
-    background-color: #07101c;
+    background-color: #111d28;
     border-right: 1px solid #1e4268;
 }
 QFrame#BrandHeader {
     background: transparent;
 }
 QLabel#BrandTitle {
-    color: #f4e6d8;
+    color: #edf2f7;
     font-size: 17px;
     font-weight: 800;
     letter-spacing: 1px;
@@ -60,13 +60,13 @@ QLabel#BrandSub {
     letter-spacing: 0.6px;
 }
 QFrame#LangPill {
-    background-color: #0c1d30;
-    border: 1px solid #244b74;
+    background-color: #1a2837;
+    border: 1px solid #35485a;
     border-radius: 8px;
 }
 QPushButton#LangBtn {
     background: transparent;
-    color: #94b2ce;
+    color: #afbfce;
     border: none;
     border-radius: 6px;
     padding: 6px 10px;
@@ -74,8 +74,8 @@ QPushButton#LangBtn {
     font-size: 12px;
 }
 QPushButton#LangBtn[active="true"] {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2a6db5, stop:1 #4ca8ff);
-    color: #07101c;
+    background: #b9d8f1;
+    color: #111d28;
 }
 QPushButton#NavCard {
     background-color: transparent;
@@ -83,57 +83,55 @@ QPushButton#NavCard {
     border-radius: 10px;
     text-align: left;
     padding: 11px 12px;
-    color: #94b2ce;
+    color: #afbfce;
 }
 QPushButton#NavCard:hover {
     background-color: #0e2236;
-    border: 1px solid #244b74;
-    color: #f4e6d8;
+    border: 1px solid #35485a;
+    color: #edf2f7;
 }
 QPushButton#NavCard[active="true"] {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #184276, stop:1 #112e54);
+    background: #21364b;
     border: 1px solid #76c8ff;
-    border-left: 3px solid #e82c22;
-    color: #f4e6d8;
+    border-left: 3px solid #88c5fb;
+    color: #edf2f7;
 }
 QFrame#StatusCard {
-    background-color: #0c1d30;
-    border: 1px solid #244b74;
+    background-color: #1a2837;
+    border: 1px solid #35485a;
     border-radius: 10px;
 }
-QLabel#Eyebrow {
-    color: #f3b86c;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 1.1px;
-    text-transform: uppercase;
+QLabel#ConsoleStatus {
+    color: #a4b7ca;
+    font-weight: 600;
 }
+QLabel#ConsoleStatus[connected="true"] { color: #81d8b8; }
 QLabel#PageTitle {
-    color: #f4e6d8;
+    color: #edf2f7;
     font-size: 24px;
     font-weight: 800;
 }
 QLabel#PageDesc {
-    color: #94b2ce;
+    color: #afbfce;
     font-size: 12px;
 }
 QFrame#Card {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0d1e32, stop:1 #0a1829);
-    border: 1px solid #234970;
+    background: #182433;
+    border: 1px solid #334456;
     border-radius: 12px;
 }
 QFrame#ModalFrame {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0d2036, stop:1 #091421);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0d2036, stop:1 #101820);
     border: 2px solid #4ca8ff;
     border-radius: 14px;
 }
 QLabel#CardTitle {
-    color: #f4e6d8;
+    color: #edf2f7;
     font-size: 15px;
     font-weight: 700;
 }
 QLabel#CardHint {
-    color: #94b2ce;
+    color: #afbfce;
     font-size: 12px;
 }
 QLabel#FieldLabel {
@@ -142,13 +140,13 @@ QLabel#FieldLabel {
     font-weight: 600;
 }
 QLineEdit, QComboBox, QSpinBox {
-    background-color: #07111e;
-    color: #f4e6d8;
-    border: 1px solid #28527d;
+    background-color: #111b27;
+    color: #edf2f7;
+    border: 1px solid #42576c;
     border-radius: 8px;
     padding: 7px 10px;
     selection-background-color: #4ca8ff;
-    selection-color: #07101c;
+    selection-color: #111d28;
 }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
     border: 1px solid #76c8ff;
@@ -157,15 +155,20 @@ QComboBox::drop-down {
     border: none;
     width: 24px;
 }
+QComboBox::down-arrow {
+    image: url(orbicons:chevron.png);
+    width: 14px;
+    height: 14px;
+}
 QComboBox QAbstractItemView {
-    background-color: #0c1d30;
-    color: #f4e6d8;
+    background-color: #1a2837;
+    color: #edf2f7;
     border: 1px solid #4ca8ff;
     selection-background-color: #184276;
-    selection-color: #f4e6d8;
+    selection-color: #edf2f7;
 }
 QCheckBox {
-    color: #f4e6d8;
+    color: #edf2f7;
     spacing: 8px;
     font-size: 12px;
 }
@@ -174,19 +177,23 @@ QCheckBox::indicator {
     height: 17px;
     border-radius: 5px;
     border: 1px solid #4ca8ff;
-    background-color: #07111e;
+    background-color: #111b27;
 }
 QCheckBox::indicator:checked {
-    background-color: #52e8a8;
-    border: 1px solid #52e8a8;
+    background-color: #88c5fb;
+    border: 1px solid #88c5fb;
+    image: url(orbicons:check.png);
 }
 QPushButton {
-    background-color: #112945;
-    color: #f4e6d8;
-    border: 1px solid #2c5b8a;
+    background-color: #233345;
+    color: #edf2f7;
+    border: 1px solid #43586b;
     border-radius: 8px;
     padding: 7px 14px;
     font-weight: 600;
+}
+QPushButton:focus, QCheckBox:focus {
+    border: 1px solid #88c5fb;
 }
 QPushButton:hover {
     background-color: #183a61;
@@ -197,55 +204,25 @@ QPushButton:disabled {
     color: #55708a;
     border-color: #1a334e;
 }
-QPushButton#PrimaryBtn {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3a92e8, stop:1 #76c8ff);
+QPushButton#PrimaryBtn, QPushButton#EmeraldBtn {
+    background: #88c5fb;
     color: #06101c;
     border: 1px solid #9ad9ff;
     font-weight: 800;
     padding: 8px 18px;
 }
-QPushButton#PrimaryBtn:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4ca8ff, stop:1 #9ad9ff);
+QPushButton#PrimaryBtn:hover, QPushButton#EmeraldBtn:hover {
+    background: #a8d7ff;
 }
-QPushButton#PrimaryBtn:disabled {
+QPushButton#PrimaryBtn:disabled, QPushButton#EmeraldBtn:disabled {
     background: #102033;
     color: #55708a;
     border: 1px solid #1a334e;
 }
-QPushButton#AccentBtn {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #e82c22, stop:1 #f3b86c);
-    color: #08121f;
-    border: 1px solid #ffd296;
-    font-weight: 800;
-    padding: 8px 18px;
-}
-QPushButton#AccentBtn:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff4c3b, stop:1 #ffca80);
-}
-QPushButton#AccentBtn:disabled {
-    background: #1a2130;
-    color: #6b6360;
-    border: 1px solid #2b2934;
-}
-QPushButton#EmeraldBtn {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #36c98e, stop:1 #52e8a8);
-    color: #06131c;
-    border: 1px solid #80f5c4;
-    font-weight: 800;
-    padding: 8px 18px;
-}
-QPushButton#EmeraldBtn:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #45db9e, stop:1 #75f4be);
-}
-QPushButton#EmeraldBtn:disabled {
-    background: #0e2420;
-    color: #4f776c;
-    border: 1px solid #1b3d35;
-}
 QProgressBar#BuildProgress {
     background-color: #060d17;
     color: #fff4e6;
-    border: 1px solid #244b74;
+    border: 1px solid #35485a;
     border-radius: 8px;
     text-align: center;
     font-weight: 700;
@@ -254,7 +231,7 @@ QProgressBar#BuildProgress {
     max-height: 22px;
 }
 QProgressBar#BuildProgress::chunk {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #e82c22, stop:0.6 #f3b86c, stop:1 #76c8ff);
+    background: #345b81;
     border-radius: 7px;
 }
 QPlainTextEdit#LogBox {
@@ -268,37 +245,53 @@ QPlainTextEdit#LogBox {
 }
 QPlainTextEdit#TreeBox {
     background-color: #060d17;
-    color: #f4e6d8;
-    border: 1px solid #244b74;
+    color: #edf2f7;
+    border: 1px solid #35485a;
     border-radius: 10px;
     font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
     font-size: 11.5px;
     padding: 10px;
 }
-QScrollArea {
+QScrollBar:vertical, QScrollBar:horizontal {
+    background: #101820;
     border: none;
-    background: transparent;
+    margin: 0;
+}
+QScrollBar:vertical { width: 10px; }
+QScrollBar:horizontal { height: 10px; }
+QScrollBar::handle {
+    background: #526579;
+    border: 2px solid #101820;
+    border-radius: 4px;
+    min-height: 24px;
+    min-width: 24px;
+}
+QScrollBar::handle:hover { background: #7993ad; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QScrollArea, QWidget#BuilderPage {
+    border: none;
+    background-color: #101820;
 }
 """
 
 UI_STRINGS: dict[str, dict[str, str]] = {
     "en": {
         "window_title": f"PS5 Orb Builder — {TITLE_ID} (v{__version__})",
-        "brand_title": "ORB PS5",
-        "brand_sub": f"{TITLE_ID} · PS5",
+        "brand_title": "Orbitals",
+        "brand_sub": "PS5 Builder",
         "nav_1_title": "1. Build & Shaders",
-        "nav_1_sub": "Decrypted .nsp / folder & shaders",
+        "nav_1_sub": "Game files and shaders",
         "nav_2_title": "2. PS5 Layout & Art",
-        "nav_2_sub": "Folder tree & cover / icon art",
+        "nav_2_sub": "Cover, logo and files",
         "nav_3_title": "3. Deploy to PS5",
-        "nav_3_sub": "Storage picker & save-safe FTP",
-        "status_ready": "Ready to build",
+        "nav_3_sub": "Connection and storage",
+        "status_ready": "Console offline",
         "btn_connect_sidebar": "Connect to PS5",
         "btn_connected_sidebar": "Connected",
         "btn_reconnect_page": "Reconnect",
         # Modal
         "modal_title": "Connect to your PS5",
-        "modal_eyebrow": "PLAYSTATION 5 · FTPSRV",
         "modal_heading": "Connect to your PS5",
         "modal_desc": "Start ftpsrv on your PS5 to detect Internal SSD, M.2 NVMe, or USB storage and deploy directly.",
         "ip_label": "PS5 Local IP",
@@ -311,76 +304,75 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "modal_connected": "PS5 connected ({n} storage drive(s) detected).",
         "modal_failed": "Connection failed: {err}",
         # Page 1: Build & Shaders
-        "p1_eyebrow": "NATIVE RECOMPILATION · PLAYSTATION 5",
-        "p1_title": "Build & Pre-Translate Shaders",
-        "p1_desc": "Builds eboot.bin (-Os Zen 2 + 28,175 AOT hints), ent_table.bin, PlayStation prompts & pre-translated shader cache from your decrypted copy.",
-        "card_src_title": "Game Source (Decrypted Only)",
-        "card_src_hint": "Pick your decrypted .nsp / .nup archive OR already-extracted exefs + romfs folder (no .xci or keys needed).",
-        "lbl_game_input": "Decrypted Game (.nsp / .nup / extracted folder)",
-        "ph_game_input": "Select decrypted .nsp / .nup OR folder with exefs/ and romfs/",
-        "btn_browse_file": "Browse .nsp",
+        "p1_title": "Build a PS5 package",
+        "p1_desc": "Choose your game files and build tools, then add a cover and logo in Layout & Art.",
+        "card_src_title": "Files and tools",
+        "card_src_hint": "Use your own decrypted .nup or the folder containing exefs/ and romfs/. Both work without keys.",
+        "lbl_game_input": "Game source",
+        "archive_filter": "Game archives",
+        "lbl_sdk": "PS5 homebrew SDK folder",
+        "ph_sdk": "Choose the folder containing kit/ and tools/",
+        "ph_game_input": "Choose a .nup file or an extracted game folder",
+        "btn_browse_file": "Choose file",
         "btn_browse_folder": "Folder",
-        "lbl_output_dir": "Output Folder (bundle + ent_table.bin + shader cache)",
+        "lbl_output_dir": "Output folder",
         "btn_browse": "Browse",
-        "card_preset_title": "PS5 Presets & Shader Pipeline Cache",
-        "card_preset_hint": "Default: 1080p native + 60 FG2X (locked 30.00 game FPS / 60 output FPS on PS5).",
+        "card_preset_title": "Build settings",
         "lbl_res": "Resolution",
-        "lbl_fg": "Frame Gen",
+        "lbl_fg": "Frame generation",
         "lbl_layout": "Controller Layout",
         "lbl_game_lang": "Game Language",
-        "chk_pretranslate": "Pre-translate all 23,134 shaders to Output Folder before PS5 deploy (orbitals_shaders.pack)",
-        "chk_ffpkg": "Package as All-in-One UFS2 .ffpkg for ShadowMountPlus (PPSA99201.ffpkg — Recommended)",
+        "chk_pretranslate": "Pre-translate shaders",
+        "chk_ffpkg": "Create an all-in-one .ffpkg for ShadowMountPlus",
         # Page 2: Layout & Art
-        "p2_eyebrow": "VISUAL IDENTITY & FOLDER LAYOUT",
-        "p2_title": "PS5 Layout & Cover Art",
-        "p2_desc": "Add your own Cover or Icon image — automatically cropped and converted to exact PS5 specs (512x512 icon0.png + 4K BC7 pic0/pic1.dds).",
-        "card_art_title": "Custom PS5 Cover & Icon Art",
-        "card_art_hint": "Auto-sized to exact PS5 dimensions (no manual margins or sliders needed).",
+        "p2_title": "Artwork and layout",
+        "p2_desc": "Choose a cover and a transparent logo for the PS5 home screen.",
+        "card_art_title": "Home screen artwork",
+        "card_art_hint": "The Builder sizes both images for PS5.",
         "lbl_cover_url": "Cover / Icon URL (optional PNG/JPG)",
         "btn_fetch_url": "Fetch Image",
-        "lbl_cover_file": "Local Cover Image (required — PNG/JPG auto-fitted to 512x512 & 4K BC7)",
-        "lbl_logo_file": "Local Logo / Icon Overlay (required — transparent PNG)",
+        "lbl_cover_file": "Cover image (PNG or JPG)",
+        "lbl_logo_file": "Logo (transparent PNG)",
         "btn_apply_art": "Apply PS5 Artwork",
-        "card_tree_title": "Exact PS5 Folder Structure",
+        "card_tree_title": "Console file layout",
         "card_tree_hint": "Target layout for the selected PS5 storage drive.",
         # Page 3: Deploy
-        "p3_eyebrow": "SAFE DEPLOYMENT · FTPSRV",
-        "p3_title": "Deploy to PS5 (FTP)",
+        "p3_title": "Deploy to PS5",
         "p3_desc": "Only writes inside {title_root} and {data_root}. Never touches other titles or saves/.",
-        "card_conn_title": "Console Connection & Storage",
+        "card_conn_title": "Console connection",
         "card_conn_hint": "Start ftpsrv on your PS5, connect, and choose Internal SSD, M.2 NVMe, or USB.",
         "lbl_storage": "PS5 Storage Target",
         "btn_connect_page": "Connect to PS5",
         "deploy_auto_note": "Incremental safe deploy automatically sends everything required (eboot.bin, ent_table.bin, sce_sys, pre-translated shader cache, Orbitals.ini, and exefs/romfs — unchanged large files are skipped automatically). Your saves/ folder is strictly protected.",
         # Bottom bar
+        "activity": "Activity",
         "btn_verify": "Verify Kit",
         "btn_ftp_only": "FTP Upload Only",
         "btn_build": "Build PS5",
         "btn_build_deploy": "Build + Deploy to PS5",
         "close_while_busy": "Wait for the current task to finish before closing the window.",
-        "log_ready": f"[orb-ps5] PS5 Orb Builder ready ({TITLE_ID}). Pick your decrypted .nsp/folder or connect your PS5.",
-        "err_no_game": "Select a decrypted .nsp / .nup or extracted game folder first.",
+        "log_ready": "Builder started.",
+        "err_no_game": "Choose a decrypted .nup or an extracted game folder first.",
         "err_no_ip": "Enter your PS5 Local IP first.",
         "err_no_art": "Select a cover image (or fetch one from URL) first.",
         "err_need_cover_logo": "Both Cover and Logo images are required before building. Select both in tab '2. PS5 Layout & Art'.",
     },
     "es": {
         "window_title": f"PS5 Orb Builder — {TITLE_ID} (v{__version__})",
-        "brand_title": "ORB PS5",
-        "brand_sub": f"{TITLE_ID} · PS5",
+        "brand_title": "Orbitals",
+        "brand_sub": "PS5 Builder",
         "nav_1_title": "1. Build y Shaders",
-        "nav_1_sub": ".nsp desencriptado / carpeta y shaders",
+        "nav_1_sub": "Archivos del juego y shaders",
         "nav_2_title": "2. Layout y Arte PS5",
-        "nav_2_sub": "Estructura de carpetas y cover / icono",
+        "nav_2_sub": "Portada, logotipo y archivos",
         "nav_3_title": "3. Deploy a PS5",
-        "nav_3_sub": "Selector de disco y FTP seguro",
-        "status_ready": "Listo para compilar",
+        "nav_3_sub": "Conexión y almacenamiento",
+        "status_ready": "Consola sin conexión",
         "btn_connect_sidebar": "Conectar a PS5",
         "btn_connected_sidebar": "Conectado",
         "btn_reconnect_page": "Reconectar",
         # Modal
         "modal_title": "Conectar a tu PS5",
-        "modal_eyebrow": "PLAYSTATION 5 · FTPSRV",
         "modal_heading": "Conectar a tu PS5",
         "modal_desc": "Inicia ftpsrv en tu PS5 para detectar SSD Interno, M.2 NVMe o USB e instalar directamente.",
         "ip_label": "IP Local de PS5",
@@ -393,55 +385,55 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "modal_connected": "PS5 conectado ({n} unidad(es) detectada(s)).",
         "modal_failed": "Error al conectar: {err}",
         # Page 1: Build & Shaders
-        "p1_eyebrow": "RECOMPILACIÓN NATIVA · PLAYSTATION 5",
-        "p1_title": "Compilar y Pre-traducir Shaders",
-        "p1_desc": "Genera eboot.bin (-Os Zen 2 + 28,175 hints AOT), ent_table.bin, iconos PlayStation y caché de shaders pre-traducidos desde tu copia desencriptada.",
-        "card_src_title": "Origen del Juego (Solo Desencriptado)",
-        "card_src_hint": "Elige tu archivo .nsp / .nup desencriptado O carpeta ya extraída (exefs + romfs). Sin .xci ni llaves.",
-        "lbl_game_input": "Juego desencriptado (.nsp / .nup / carpeta extraída)",
-        "ph_game_input": "Selecciona .nsp / .nup desencriptado O carpeta con exefs/ y romfs/",
-        "btn_browse_file": "Elegir .nsp",
+        "p1_title": "Crear un paquete para PS5",
+        "p1_desc": "Elige el juego y las herramientas. Después, añade una portada y un logotipo en Diseño y arte.",
+        "card_src_title": "Archivos y herramientas",
+        "card_src_hint": "Usa tu .nup descifrado o la carpeta que contiene exefs/ y romfs/. Ambos funcionan sin claves.",
+        "lbl_game_input": "Archivos del juego",
+        "archive_filter": "Archivos del juego",
+        "lbl_sdk": "Carpeta del SDK de PS5",
+        "ph_sdk": "Elige la carpeta que contiene kit/ y tools/",
+        "ph_game_input": "Elige un archivo .nup o una carpeta extraída",
+        "btn_browse_file": "Elegir archivo",
         "btn_browse_folder": "Carpeta",
-        "lbl_output_dir": "Carpeta de Salida (bundle + ent_table.bin + caché de shaders)",
+        "lbl_output_dir": "Carpeta de salida",
         "btn_browse": "Explorar",
-        "card_preset_title": "Ajustes PS5 y Caché de Shaders / Pipelines",
-        "card_preset_hint": "Por defecto: 1080p nativo + 60 FG2X (30.00 FPS nativos clavados / 60 FPS en pantalla).",
+        "card_preset_title": "Opciones de compilación",
         "lbl_res": "Resolución",
-        "lbl_fg": "Frame Gen",
+        "lbl_fg": "Generación de fotogramas",
         "lbl_layout": "Botones / Control",
         "lbl_game_lang": "Idioma del Juego",
-        "chk_pretranslate": "Pre-traducir los 23,134 shaders en la Carpeta de Salida antes de subir al PS5 (orbitals_shaders.pack)",
-        "chk_ffpkg": "Empaquetar como .ffpkg UFS2 Todo-en-Uno para ShadowMountPlus (PPSA99201.ffpkg — Recomendado)",
+        "chk_pretranslate": "Pretraducir los shaders",
+        "chk_ffpkg": "Crear un paquete .ffpkg para ShadowMountPlus",
         # Page 2: Layout & Art
-        "p2_eyebrow": "IDENTIDAD VISUAL Y ESTRUCTURA",
-        "p2_title": "Layout PS5 y Arte de Portada",
-        "p2_desc": "Agrega tu propio Cover o Icono — se recorta y convierte automáticamente a los tamaños exactos de PS5 (icon0.png 512x512 + pic0/pic1.dds 4K BC7).",
-        "card_art_title": "Arte Personalizado PS5 (Cover e Icono)",
-        "card_art_hint": "Ajuste automático a las medidas exactas de PS5 (sin editar márgenes ni zoom).",
+        "p2_title": "Arte y diseño",
+        "p2_desc": "Elige una portada y un logotipo transparente para la pantalla de inicio de PS5.",
+        "card_art_title": "Arte de la pantalla de inicio",
+        "card_art_hint": "La aplicación ajusta ambas imágenes para PS5.",
         "lbl_cover_url": "URL de Cover / Icono (PNG/JPG opcional)",
         "btn_fetch_url": "Descargar",
-        "lbl_cover_file": "Imagen de Portada local (obligatorio — PNG/JPG ajuste automático 512x512 y 4K BC7)",
-        "lbl_logo_file": "Logo / Icono transparente local (obligatorio — PNG)",
+        "lbl_cover_file": "Portada (PNG o JPG)",
+        "lbl_logo_file": "Logotipo (PNG transparente)",
         "btn_apply_art": "Aplicar Arte PS5",
-        "card_tree_title": "Estructura Exacta en PS5",
+        "card_tree_title": "Archivos en la consola",
         "card_tree_hint": "Árbol de carpetas para el disco seleccionado en tu PS5.",
         # Page 3: Deploy
-        "p3_eyebrow": "DESPLIEGUE SEGURO · FTPSRV",
-        "p3_title": "Deploy a PS5 (FTP)",
+        "p3_title": "Transferir a PS5",
         "p3_desc": "Solo escribe en {title_root} y {data_root}. Nunca toca otros juegos ni tus partidas (saves/).",
-        "card_conn_title": "Conexión y Almacenamiento",
+        "card_conn_title": "Conexión a la consola",
         "card_conn_hint": "Inicia ftpsrv en tu PS5, conecta y elige SSD Interno, M.2 NVMe o USB.",
         "lbl_storage": "Almacenamiento destino en PS5",
         "btn_connect_page": "Conectar a PS5",
         "deploy_auto_note": "El despliegue incremental seguro envía automáticamente todo lo necesario (eboot.bin, ent_table.bin, sce_sys, caché de shaders pre-traducidos, Orbitals.ini y exefs/romfs — los archivos grandes sin cambios se omiten automáticamente). Tu carpeta saves/ está protegida.",
         # Bottom bar
+        "activity": "Actividad",
         "btn_verify": "Verificar Kit",
         "btn_ftp_only": "Solo Subir FTP",
         "btn_build": "Compilar PS5",
         "btn_build_deploy": "Compilar + Subir a PS5",
         "close_while_busy": "Espera a que termine la tarea antes de cerrar la ventana.",
-        "log_ready": f"[orb-ps5] PS5 Orb Builder listo ({TITLE_ID}). Elige tu .nsp/carpeta desencriptada o conecta tu PS5.",
-        "err_no_game": "Selecciona primero un archivo .nsp / .nup desencriptado o una carpeta del juego.",
+        "log_ready": "Aplicación iniciada.",
+        "err_no_game": "Elige primero un archivo .nup descifrado o la carpeta del juego extraído.",
         "err_no_ip": "Escribe primero la IP local de tu PS5.",
         "err_no_art": "Selecciona primero una imagen de portada (o descárgala por URL).",
         "err_need_cover_logo": "Debes seleccionar Portada (Cover) y Logo PNG antes de compilar. Elígelos en la pestaña '2. Layout PS5 y Arte de Portada'.",
@@ -563,10 +555,11 @@ def format_ps5_structure_tree(
 
 
 def _build_qt_classes() -> Any:
-    from PyQt6.QtCore import QPointF, Qt, QThread, QTimer, pyqtSignal
-    from PyQt6.QtGui import QBrush, QCloseEvent, QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
+    from PyQt6.QtCore import QDir, QSettings, Qt, QThread, QTimer, pyqtSignal
+    from PyQt6.QtGui import QCloseEvent, QIcon, QPixmap
     from PyQt6.QtWidgets import (
         QApplication,
+        QBoxLayout,
         QCheckBox,
         QComboBox,
         QDialog,
@@ -589,51 +582,7 @@ def _build_qt_classes() -> Any:
         QWidget,
     )
 
-    class StarburstLogo(QWidget):
-        """Retro-anime 4-point crimson starburst matching ps5/orbitals_hud_ps5.c."""
-
-        def __init__(self, size: int = 40, parent: QWidget | None = None) -> None:
-            super().__init__(parent)
-            self.setFixedSize(size, size)
-
-        def paintEvent(self, _ev: Any) -> None:
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            w, h = float(self.width()), float(self.height())
-            cx, cy = w / 2.0, h / 2.0
-            # Cosmic indigo circular badge with ice-blue rim
-            bg = QLinearGradient(0, 0, w, h)
-            bg.setColorAt(0.0, QColor("#0e2236"))
-            bg.setColorAt(1.0, QColor("#07101c"))
-            p.setBrush(QBrush(bg))
-            p.setPen(QPen(QColor("#76c8ff"), 1.6))
-            p.drawEllipse(QPointF(cx, cy), w * 0.45, h * 0.45)
-
-            # 4-point crimson starburst
-            r_out = w * 0.36
-            r_in = w * 0.11
-            pts = QPolygonF(
-                [
-                    QPointF(cx, cy - r_out),
-                    QPointF(cx + r_in, cy - r_in),
-                    QPointF(cx + r_out, cy),
-                    QPointF(cx + r_in, cy + r_in),
-                    QPointF(cx, cy + r_out),
-                    QPointF(cx - r_in, cy + r_in),
-                    QPointF(cx - r_out, cy),
-                    QPointF(cx - r_in, cy - r_in),
-                ]
-            )
-            grad = QLinearGradient(cx - r_out, cy - r_out, cx + r_out, cy + r_out)
-            grad.setColorAt(0.0, QColor("#ff7456"))
-            grad.setColorAt(0.5, QColor("#e82c22"))
-            grad.setColorAt(1.0, QColor("#f3b86c"))
-            p.setBrush(QBrush(grad))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.drawPolygon(pts)
-            # Warm ivory core glint
-            p.setBrush(QBrush(QColor("#fff0e0")))
-            p.drawEllipse(QPointF(cx, cy), w * 0.08, h * 0.08)
+    QDir.setSearchPaths("orbicons", [str(BUILDER_ICON.parent)])
 
     class TaskWorker(QThread):
         log_line = pyqtSignal(str)
@@ -690,10 +639,6 @@ def _build_qt_classes() -> Any:
             lay.setContentsMargins(24, 22, 24, 22)
             lay.setSpacing(12)
 
-            eyebrow = QLabel(t["modal_eyebrow"])
-            eyebrow.setObjectName("Eyebrow")
-            lay.addWidget(eyebrow)
-
             heading = QLabel(t["modal_heading"])
             heading.setObjectName("PageTitle")
             lay.addWidget(heading)
@@ -742,7 +687,7 @@ def _build_qt_classes() -> Any:
             btns.addStretch(1)
             self.btn_offline = QPushButton(t["btn_offline"])
             self.btn_offline.clicked.connect(self.reject)
-            self.btn_connect = QPushButton(f"⚡ {t['btn_connect_now']}")
+            self.btn_connect = QPushButton(t["btn_connect_now"])
             self.btn_connect.setObjectName("EmeraldBtn")
             self.btn_connect.clicked.connect(self._on_primary_click)
             btns.addWidget(self.btn_offline)
@@ -807,7 +752,7 @@ def _build_qt_classes() -> Any:
     class PS5OrbitalsBuilderWindow(QMainWindow):
         """Main desktop builder window for PPSA99201 with Retro-Anime Cosmic HUD styling."""
 
-        def __init__(self, lang: str = "en", *, auto_connect_modal: bool = True) -> None:
+        def __init__(self, lang: str = "en", *, auto_connect_modal: bool = False) -> None:
             super().__init__()
             self._lang = "es" if lang == "es" else "en"
             self._worker: TaskWorker | None = None
@@ -818,9 +763,15 @@ def _build_qt_classes() -> Any:
             self._storage_targets: list[PS5StorageTarget] = default_storage_targets()
             self._active_storage: PS5StorageTarget = self._storage_targets[0]
 
-            self.setMinimumSize(1240, 760)
-            self.resize(1340, 820)
-            self.setWindowIcon(QIcon(StarburstLogo(128).grab()))
+            self.settings = QSettings("Orbitals", "PS5 Orbitals Builder")
+            self.setMinimumSize(800, 540)
+            screen = self.screen() or QApplication.primaryScreen()
+            if screen is None:
+                self.resize(1024, 680)
+            else:
+                available = screen.availableGeometry()
+                self.resize(min(1340, available.width()), min(820, available.height() - 40))
+            self.setWindowIcon(QIcon(str(BUILDER_ICON)))
             self._build_ui()
             self._apply_lang()
             self._refresh_tree()
@@ -841,7 +792,7 @@ def _build_qt_classes() -> Any:
             # ---- Left Sidebar (PlayStation icon buttons + ES/EN toggle) ----
             sidebar = QWidget()
             sidebar.setObjectName("Sidebar")
-            sidebar.setFixedWidth(284)
+            sidebar.setFixedWidth(226)
             sb = QVBoxLayout(sidebar)
             sb.setContentsMargins(16, 18, 16, 16)
             sb.setSpacing(14)
@@ -851,7 +802,9 @@ def _build_qt_classes() -> Any:
             bh = QHBoxLayout(brand)
             bh.setContentsMargins(2, 0, 2, 0)
             bh.setSpacing(10)
-            bh.addWidget(StarburstLogo(42))
+            logo = QLabel()
+            logo.setPixmap(self.windowIcon().pixmap(46, 46))
+            bh.addWidget(logo)
             bt_col = QVBoxLayout()
             bt_col.setSpacing(1)
             self.lbl_brand = QLabel()
@@ -869,10 +822,10 @@ def _build_qt_classes() -> Any:
             lp = QHBoxLayout(lang_pill)
             lp.setContentsMargins(4, 4, 4, 4)
             lp.setSpacing(4)
-            self.btn_es = QPushButton("Español (ES)")
+            self.btn_es = QPushButton("Español")
             self.btn_es.setObjectName("LangBtn")
             self.btn_es.clicked.connect(lambda: self._set_lang("es"))
-            self.btn_en = QPushButton("English (EN)")
+            self.btn_en = QPushButton("English")
             self.btn_en.setObjectName("LangBtn")
             self.btn_en.clicked.connect(lambda: self._set_lang("en"))
             lp.addWidget(self.btn_es)
@@ -881,14 +834,10 @@ def _build_qt_classes() -> Any:
 
             # PlayStation symbol navigation cards (Triangle, Square, Cross — no Mods)
             self.nav_buttons: list[QPushButton] = []
-            nav_icons = (
-                ("△", "#52e8a8"),  # Triangle: Build & Shaders
-                ("□", "#d48cff"),  # Square: PS5 Layout & Art
-                ("✕", "#76c8ff"),  # Cross: Deploy to PS5
-            )
+            nav_icons = ("△", "□", "✕")
             self._nav_titles: list[QLabel] = []
             self._nav_subs: list[QLabel] = []
-            for idx, (sym, col) in enumerate(nav_icons):
+            for idx, sym in enumerate(nav_icons):
                 btn = QPushButton()
                 btn.setObjectName("NavCard")
                 btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -897,16 +846,18 @@ def _build_qt_classes() -> Any:
                 bl.setContentsMargins(12, 8, 10, 8)
                 bl.setSpacing(12)
                 ic = QLabel(sym)
-                ic.setStyleSheet(f"color: {col}; font-size: 20px; font-weight: 800; background: transparent;")
+                ic.setStyleSheet("color: #8ebce8; font-size: 20px; font-weight: 800; background: transparent;")
                 ic.setFixedWidth(24)
                 ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 bl.addWidget(ic)
                 tc = QVBoxLayout()
                 tc.setSpacing(1)
                 nt = QLabel()
-                nt.setStyleSheet("color: #f4e6d8; font-size: 13px; font-weight: 700; background: transparent;")
+                nt.setStyleSheet("color: #edf2f7; font-size: 13px; font-weight: 700; background: transparent;")
+                nt.setWordWrap(True)
                 ns = QLabel()
-                ns.setStyleSheet("color: #94b2ce; font-size: 11px; background: transparent;")
+                ns.setWordWrap(True)
+                ns.setStyleSheet("color: #afbfce; font-size: 11px; background: transparent;")
                 tc.addWidget(nt)
                 tc.addWidget(ns)
                 bl.addLayout(tc, 1)
@@ -925,7 +876,7 @@ def _build_qt_classes() -> Any:
             sl.setContentsMargins(12, 12, 12, 12)
             sl.setSpacing(8)
             self.lbl_status_dot = QLabel()
-            self.lbl_status_dot.setStyleSheet("color: #52e8a8; font-weight: 700; font-size: 12px;")
+            self.lbl_status_dot.setObjectName("ConsoleStatus")
             self.lbl_status_dot.setWordWrap(True)
             self.btn_connect_sb = QPushButton()
             self.btn_connect_sb.clicked.connect(self._open_connect_dialog)
@@ -948,10 +899,14 @@ def _build_qt_classes() -> Any:
             rl.addWidget(self.stack, 1)
 
             # Live Log Console
+            self.activity_label = QLabel()
+            self.activity_label.setObjectName("FieldLabel")
+            rl.addWidget(self.activity_label)
             self.log_box = QPlainTextEdit()
+            self.activity_label.setBuddy(self.log_box)
             self.log_box.setObjectName("LogBox")
             self.log_box.setReadOnly(True)
-            self.log_box.setFixedHeight(112)
+            self.log_box.setFixedHeight(86)
             rl.addWidget(self.log_box)
 
             # Retro-Anime Cosmic HUD Progress Bar
@@ -964,8 +919,9 @@ def _build_qt_classes() -> Any:
             rl.addWidget(self.progress_bar)
 
             # Bottom Action Bar
-            bar = QHBoxLayout()
-            bar.setSpacing(10)
+            self.action_bar = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+            tools_row = QHBoxLayout()
+            build_row = QHBoxLayout()
             self.btn_verify = QPushButton()
             self.btn_verify.clicked.connect(self._on_verify)
             self.btn_ftp_only = QPushButton()
@@ -974,34 +930,52 @@ def _build_qt_classes() -> Any:
             self.btn_build.setObjectName("PrimaryBtn")
             self.btn_build.clicked.connect(lambda: self._on_build(deploy_after=False))
             self.btn_build_deploy = QPushButton()
-            self.btn_build_deploy.setObjectName("AccentBtn")
             self.btn_build_deploy.clicked.connect(lambda: self._on_build(deploy_after=True))
-            bar.addWidget(self.btn_verify)
-            bar.addWidget(self.btn_ftp_only)
-            bar.addStretch(1)
-            bar.addWidget(self.btn_build)
-            bar.addWidget(self.btn_build_deploy)
-            rl.addLayout(bar)
+            tools_row.addWidget(self.btn_verify)
+            tools_row.addWidget(self.btn_ftp_only)
+            build_row.addWidget(self.btn_build_deploy)
+            build_row.addWidget(self.btn_build)
+            self.action_bar.addLayout(tools_row)
+            self.action_bar.addLayout(build_row)
+            rl.addLayout(self.action_bar)
 
             outer.addWidget(right, 1)
             self._select_page(0)
+
+        def resizeEvent(self, event) -> None:
+            super().resizeEvent(event)
+            if hasattr(self, "action_bar"):
+                direction = QBoxLayout.Direction
+                compact = event.size().width() < 1050
+                self.action_bar.setDirection(direction.TopToBottom if compact else direction.LeftToRight)
+                self._layout_presets(2 if compact else 4)
+
+        def _layout_presets(self, columns: int) -> None:
+            if getattr(self, "_preset_columns", 0) == columns:
+                return
+            self._preset_columns = columns
+            for index, (label, combo) in enumerate((
+                (self.lbl_res, self.res_combo), (self.lbl_fg, self.fg_combo),
+                (self.lbl_layout, self.layout_combo), (self.lbl_game_lang, self.lang_game_combo),
+            )):
+                row, col = divmod(index, columns)
+                self.preset_grid.addWidget(label, 2 * row, col)
+                self.preset_grid.addWidget(combo, 2 * row + 1, col)
 
         def _build_page_1(self) -> QWidget:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             page = QWidget()
+            page.setObjectName("BuilderPage")
             lay = QVBoxLayout(page)
             lay.setContentsMargins(0, 0, 6, 0)
             lay.setSpacing(14)
 
-            self.p1_eyebrow = QLabel()
-            self.p1_eyebrow.setObjectName("Eyebrow")
             self.p1_title = QLabel()
             self.p1_title.setObjectName("PageTitle")
             self.p1_desc = QLabel()
             self.p1_desc.setObjectName("PageDesc")
             self.p1_desc.setWordWrap(True)
-            lay.addWidget(self.p1_eyebrow)
             lay.addWidget(self.p1_title)
             lay.addWidget(self.p1_desc)
 
@@ -1012,13 +986,15 @@ def _build_qt_classes() -> Any:
             c1l.setContentsMargins(18, 16, 18, 16)
             c1l.setSpacing(10)
 
-            hdr1 = QHBoxLayout()
+            hdr1 = QVBoxLayout()
+            hdr1.setSpacing(3)
             self.card_src_title = QLabel()
             self.card_src_title.setObjectName("CardTitle")
             self.card_src_hint = QLabel()
             self.card_src_hint.setObjectName("CardHint")
+            self.card_src_hint.setWordWrap(True)
             hdr1.addWidget(self.card_src_title)
-            hdr1.addWidget(self.card_src_hint, 1)
+            hdr1.addWidget(self.card_src_hint)
             c1l.addLayout(hdr1)
 
             self.lbl_game_input = QLabel()
@@ -1026,14 +1002,27 @@ def _build_qt_classes() -> Any:
             c1l.addWidget(self.lbl_game_input)
             r1 = QHBoxLayout()
             self.game_edit = QLineEdit()
-            self.btn_browse_nsp = QPushButton()
-            self.btn_browse_nsp.clicked.connect(self._browse_game_file)
+            self.btn_browse_game = QPushButton()
+            self.btn_browse_game.clicked.connect(self._browse_game_file)
             self.btn_browse_gdir = QPushButton()
             self.btn_browse_gdir.clicked.connect(self._browse_game_folder)
             r1.addWidget(self.game_edit, 1)
-            r1.addWidget(self.btn_browse_nsp)
+            r1.addWidget(self.btn_browse_game)
             r1.addWidget(self.btn_browse_gdir)
             c1l.addLayout(r1)
+
+            self.lbl_sdk = QLabel()
+            self.lbl_sdk.setObjectName("FieldLabel")
+            c1l.addWidget(self.lbl_sdk)
+            sdk_row = QHBoxLayout()
+            self.sdk_edit = QLineEdit(os.environ.get("ORBITALS_PS5_SDK_SRC") or self.settings.value("sdkDirectory", "", type=str))
+            self.lbl_sdk.setBuddy(self.sdk_edit)
+            self.sdk_edit.editingFinished.connect(self._save_sdk)
+            self.btn_sdk = QPushButton()
+            self.btn_sdk.clicked.connect(self._browse_sdk)
+            sdk_row.addWidget(self.sdk_edit, 1)
+            sdk_row.addWidget(self.btn_sdk)
+            c1l.addLayout(sdk_row)
 
             self.lbl_output_dir = QLabel()
             self.lbl_output_dir.setObjectName("FieldLabel")
@@ -1057,10 +1046,7 @@ def _build_qt_classes() -> Any:
             hdr2 = QHBoxLayout()
             self.card_preset_title = QLabel()
             self.card_preset_title.setObjectName("CardTitle")
-            self.card_preset_hint = QLabel()
-            self.card_preset_hint.setObjectName("CardHint")
             hdr2.addWidget(self.card_preset_title)
-            hdr2.addWidget(self.card_preset_hint, 1)
             c2l.addLayout(hdr2)
 
             grid = QGridLayout()
@@ -1098,14 +1084,8 @@ def _build_qt_classes() -> Any:
             ):
                 self.lang_game_combo.addItem(label, code)
 
-            grid.addWidget(self.lbl_res, 0, 0)
-            grid.addWidget(self.res_combo, 1, 0)
-            grid.addWidget(self.lbl_fg, 0, 1)
-            grid.addWidget(self.fg_combo, 1, 1)
-            grid.addWidget(self.lbl_layout, 0, 2)
-            grid.addWidget(self.layout_combo, 1, 2)
-            grid.addWidget(self.lbl_game_lang, 0, 3)
-            grid.addWidget(self.lang_game_combo, 1, 3)
+            self.preset_grid = grid
+            self._layout_presets(4)
             c2l.addLayout(grid)
 
             self.chk_pretranslate = QCheckBox()
@@ -1125,18 +1105,16 @@ def _build_qt_classes() -> Any:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             page = QWidget()
+            page.setObjectName("BuilderPage")
             lay = QVBoxLayout(page)
             lay.setContentsMargins(0, 0, 6, 0)
             lay.setSpacing(14)
 
-            self.p2_eyebrow = QLabel()
-            self.p2_eyebrow.setObjectName("Eyebrow")
             self.p2_title = QLabel()
             self.p2_title.setObjectName("PageTitle")
             self.p2_desc = QLabel()
             self.p2_desc.setObjectName("PageDesc")
             self.p2_desc.setWordWrap(True)
-            lay.addWidget(self.p2_eyebrow)
             lay.addWidget(self.p2_title)
             lay.addWidget(self.p2_desc)
 
@@ -1207,7 +1185,7 @@ def _build_qt_classes() -> Any:
             self.art_preview.setFixedSize(140, 140)
             self.art_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.art_preview.setStyleSheet(
-                "background-color: #060d17; border: 1px solid #4ca8ff; border-radius: 10px; color: #94b2ce; font-size: 11px;"
+                "background-color: #060d17; border: 1px solid #4ca8ff; border-radius: 10px; color: #afbfce; font-size: 11px;"
             )
             c1_outer.addWidget(self.art_preview, 0, Qt.AlignmentFlag.AlignVCenter)
             lay.addWidget(c1)
@@ -1241,18 +1219,16 @@ def _build_qt_classes() -> Any:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             page = QWidget()
+            page.setObjectName("BuilderPage")
             lay = QVBoxLayout(page)
             lay.setContentsMargins(0, 0, 6, 0)
             lay.setSpacing(14)
 
-            self.p3_eyebrow = QLabel()
-            self.p3_eyebrow.setObjectName("Eyebrow")
             self.p3_title = QLabel()
             self.p3_title.setObjectName("PageTitle")
             self.p3_desc = QLabel()
             self.p3_desc.setObjectName("PageDesc")
             self.p3_desc.setWordWrap(True)
-            lay.addWidget(self.p3_eyebrow)
             lay.addWidget(self.p3_title)
             lay.addWidget(self.p3_desc)
 
@@ -1307,7 +1283,7 @@ def _build_qt_classes() -> Any:
             self.lbl_deploy_auto = QLabel()
             self.lbl_deploy_auto.setWordWrap(True)
             self.lbl_deploy_auto.setStyleSheet(
-                "background-color: #07111e; border: 1px solid #244b74; border-radius: 8px; "
+                "background-color: #111b27; border: 1px solid #35485a; border-radius: 8px; "
                 "padding: 10px 12px; color: #c8ddf0; font-size: 12px;"
             )
             c1l.addWidget(self.lbl_deploy_auto)
@@ -1342,23 +1318,25 @@ def _build_qt_classes() -> Any:
                 btn.style().polish(btn)
 
             for i in range(3):
+                self.nav_buttons[i].setAccessibleName(t[f"nav_{i + 1}_title"])
                 self._nav_titles[i].setText(t[f"nav_{i + 1}_title"])
                 self._nav_subs[i].setText(t[f"nav_{i + 1}_sub"])
 
             # Page 1
-            self.p1_eyebrow.setText(t["p1_eyebrow"])
             self.p1_title.setText(t["p1_title"])
             self.p1_desc.setText(t["p1_desc"])
             self.card_src_title.setText(t["card_src_title"])
             self.card_src_hint.setText(t["card_src_hint"])
             self.lbl_game_input.setText(t["lbl_game_input"])
             self.game_edit.setPlaceholderText(t["ph_game_input"])
-            self.btn_browse_nsp.setText(t["btn_browse_file"])
+            self.lbl_sdk.setText(t["lbl_sdk"])
+            self.btn_sdk.setText(t["btn_browse"])
+            self.sdk_edit.setPlaceholderText(t["ph_sdk"])
+            self.btn_browse_game.setText(t["btn_browse_file"])
             self.btn_browse_gdir.setText(t["btn_browse_folder"])
             self.lbl_output_dir.setText(t["lbl_output_dir"])
             self.btn_browse_out.setText(t["btn_browse"])
             self.card_preset_title.setText(t["card_preset_title"])
-            self.card_preset_hint.setText(t["card_preset_hint"])
             self.lbl_res.setText(t["lbl_res"])
             self.lbl_fg.setText(t["lbl_fg"])
             self.lbl_layout.setText(t["lbl_layout"])
@@ -1367,7 +1345,6 @@ def _build_qt_classes() -> Any:
             self.chk_ffpkg.setText(t["chk_ffpkg"])
 
             # Page 2
-            self.p2_eyebrow.setText(t["p2_eyebrow"])
             self.p2_title.setText(t["p2_title"])
             self.p2_desc.setText(t["p2_desc"])
             self.card_art_title.setText(t["card_art_title"])
@@ -1383,7 +1360,6 @@ def _build_qt_classes() -> Any:
             self.card_tree_hint.setText(t["card_tree_hint"])
 
             # Page 3
-            self.p3_eyebrow.setText(t["p3_eyebrow"])
             self.p3_title.setText(t["p3_title"])
             self.p3_desc.setText(
                 t["p3_desc"].format(
@@ -1412,10 +1388,12 @@ def _build_qt_classes() -> Any:
             self.storage_combo.blockSignals(False)
 
             # Bottom bar
+            self.activity_label.setText(t["activity"])
+            self.log_box.setAccessibleName(t["activity"])
             self.btn_verify.setText(t["btn_verify"])
             self.btn_ftp_only.setText(t["btn_ftp_only"])
-            self.btn_build.setText(f"▶ {t['btn_build']}")
-            self.btn_build_deploy.setText(f"⚡ {t['btn_build_deploy']}")
+            self.btn_build.setText(t["btn_build"])
+            self.btn_build_deploy.setText(t["btn_build_deploy"])
             if not self.log_box.toPlainText().strip():
                 self._log(t["log_ready"])
 
@@ -1437,12 +1415,15 @@ def _build_qt_classes() -> Any:
                 self.lbl_status_dot.setText(f"● PS5 ({self._ps5_host} · {self._active_storage.root})")
                 self.btn_connect_sb.setText(f"✓ {t['btn_connected_sidebar']}")
                 self.btn_connect_sb.setObjectName("EmeraldBtn")
-                self.btn_connect_page.setText(f"↻ {t['btn_reconnect_page']}")
+                self.btn_connect_page.setText(t["btn_reconnect_page"])
             else:
                 self.lbl_status_dot.setText(f"● {t['status_ready']}")
-                self.btn_connect_sb.setText(f"⚡ {t['btn_connect_sidebar']}")
+                self.btn_connect_sb.setText(t["btn_connect_sidebar"])
                 self.btn_connect_sb.setObjectName("")
                 self.btn_connect_page.setText(t["btn_connect_page"])
+            self.lbl_status_dot.setProperty("connected", self._connected)
+            self.lbl_status_dot.style().unpolish(self.lbl_status_dot)
+            self.lbl_status_dot.style().polish(self.lbl_status_dot)
             self.btn_connect_sb.style().unpolish(self.btn_connect_sb)
             self.btn_connect_sb.style().polish(self.btn_connect_sb)
 
@@ -1487,7 +1468,7 @@ def _build_qt_classes() -> Any:
                 self,
                 UI_STRINGS[self._lang]["lbl_game_input"],
                 "",
-                "Decrypted Game Archives (*.nsp *.nup *.zip *.tar.gz);;All Files (*)",
+                f"{UI_STRINGS[self._lang]['archive_filter']} (*.nup *.nx *.zip *.tar *.tar.gz *.tgz *.tar.xz *.7z)",
             )
             if path:
                 self.game_edit.setText(path)
@@ -1496,6 +1477,19 @@ def _build_qt_classes() -> Any:
             path = QFileDialog.getExistingDirectory(self, UI_STRINGS[self._lang]["lbl_game_input"])
             if path:
                 self.game_edit.setText(path)
+
+        def _browse_sdk(self) -> None:
+            folder = QFileDialog.getExistingDirectory(self, UI_STRINGS[self._lang]["lbl_sdk"], self.sdk_edit.text())
+            if folder:
+                self.sdk_edit.setText(folder)
+                self._save_sdk()
+
+        def _save_sdk(self) -> None:
+            self.settings.setValue("sdkDirectory", self.sdk_edit.text().strip())
+
+        def _selected_sdk(self) -> Path | None:
+            value = self.sdk_edit.text().strip()
+            return Path(value).expanduser() if value else None
 
         def _browse_output_dir(self) -> None:
             path = QFileDialog.getExistingDirectory(self, UI_STRINGS[self._lang]["lbl_output_dir"])
@@ -1620,7 +1614,7 @@ def _build_qt_classes() -> Any:
 
         def _on_verify(self) -> None:
             try:
-                report = collect_readiness(*self._bundle_paths())
+                report = collect_readiness(*self._bundle_paths(), sdk_dir=self._selected_sdk())
                 self._log(format_readiness(report, lang=self._lang))
             except Exception as exc:
                 self._log(f"[err] Verify Kit failed: {exc}")
@@ -1683,6 +1677,8 @@ def _build_qt_classes() -> Any:
             if not game_txt:
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_game"])
                 return
+            sdk_dir = self._selected_sdk()
+            language = self._lang
             framegen = self.fg_combo.currentData() == "1"
             accept_bottom = self.layout_combo.currentData() == "playstation"
             game_language = int(self.lang_game_combo.currentData())
@@ -1713,6 +1709,7 @@ def _build_qt_classes() -> Any:
                 scale = 0.88 if deploy_after else 1.0
                 resolved_game = run_full_build(
                     game_input=Path(game_txt),
+                    sdk_dir=sdk_dir,
                     title_dir=title_dir,
                     shader_cache_dir=shader_dir,
                     build_shaders=build_shaders,
@@ -1724,6 +1721,7 @@ def _build_qt_classes() -> Any:
                     framegen=framegen,
                     accept_bottom=accept_bottom,
                     game_language=game_language,
+                    lang=language,
                     progress_cb=lambda pct, msg: w.emit_progress(int(pct * scale), msg),
                 )
                 if deploy_after:
@@ -1791,9 +1789,13 @@ def _launch_qt(lang: str = "en") -> int:
     from PyQt6.QtWidgets import QApplication
 
     app = QApplication.instance() or QApplication(sys.argv)
+    from PyQt6.QtGui import QIcon
+
+    app.setApplicationName("PS5 Orbitals Builder")
+    app.setWindowIcon(QIcon(str(BUILDER_ICON)))
     app.setStyleSheet(THEME_QSS)
     cls = PS5OrbitalsBuilderWindow or _get_window_cls()
-    win = cls(lang=lang, auto_connect_modal=True)
+    win = cls(lang=lang)
     win.show()
     return app.exec()
 

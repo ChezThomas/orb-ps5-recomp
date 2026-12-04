@@ -20,7 +20,6 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import builder  # noqa: E402
-from builder.artwork import generate_orbitals_artwork  # noqa: E402
 
 APP_NAME = "PS5OrbitalsBuilder"
 APP_VERSION = builder.__version__
@@ -163,43 +162,12 @@ Categories=Utility;Development;
 
 
 def _write_icon(appdir: Path) -> Path:
-    """Render the Retro-Anime crimson starburst badge (matching StarburstLogo in builder/gui.py)."""
-    from PIL import Image, ImageDraw
+    """Use the same application icon as the desktop GUI and native packages."""
+    from PIL import Image
 
-    size = 512
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    cx = cy = size / 2.0
-    # Cosmic indigo circular badge with ice-blue rim
-    r_bg = size * 0.45
-    draw.ellipse(
-        (cx - r_bg, cy - r_bg, cx + r_bg, cy + r_bg),
-        fill=(10, 24, 42, 255),
-        outline=(118, 200, 255, 255),
-        width=18,
-    )
-    # 4-point crimson starburst
-    r_out = size * 0.34
-    r_in = size * 0.105
-    pts = [
-        (cx, cy - r_out),
-        (cx + r_in, cy - r_in),
-        (cx + r_out, cy),
-        (cx + r_in, cy + r_in),
-        (cx, cy + r_out),
-        (cx - r_in, cy + r_in),
-        (cx - r_out, cy),
-        (cx - r_in, cy - r_in),
-    ]
-    draw.polygon(pts, fill=(238, 64, 48, 255))
-    # Warm cream star core
-    r_core = size * 0.068
-    draw.ellipse(
-        (cx - r_core, cy - r_core, cx + r_core, cy + r_core),
-        fill=(255, 244, 230, 255),
-    )
     icon_dst = appdir / f"{APP_NAME}.png"
-    img.resize((256, 256), Image.Resampling.LANCZOS).save(icon_dst, format="PNG")
+    with Image.open(builder.BUILDER_ICON) as image:
+        image.resize((256, 256), Image.Resampling.LANCZOS).save(icon_dst)
     shutil.copy2(icon_dst, appdir / ".DirIcon")
     return icon_dst
 

@@ -52,6 +52,17 @@ def test_launcher_runs_checkout_with_selected_python(tmp_path: Path, monkeypatch
     assert args == ["--lang", "es"]
 
 
+def test_checkout_launcher_uses_project_icon(tmp_path):
+    image = pytest.importorskip("PIL.Image")
+    checkout = Path(__file__).resolve().parents[1]
+    app = tmp_path / "PS5 Orbitals Builder.app"
+    create_launcher(checkout, Path(sys.executable), app)
+    contents = app / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    with image.open(contents / "Resources" / info["CFBundleIconFile"]) as icon:
+        assert icon.size == (1024, 1024) and (16, 16, 2) in icon.info["sizes"]
+
+
 @pytest.mark.parametrize("tty_stream", [None, "stdin", "stdout", "stderr"])
 def test_startup_error_explains_missing_qt(monkeypatch, capsys, tty_stream: str | None) -> None:
     from unittest.mock import Mock
