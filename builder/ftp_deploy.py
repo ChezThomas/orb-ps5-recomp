@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import ftplib
 import posixpath
+import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -398,6 +400,40 @@ class DkbFullFtpDeployer:
         self.chmod_777(safe)
         return safe
 
+    def upload_romfs_image(self, source: Path, remote: str) -> str:
+        remote = _assert_writable_remote(remote)
+        temporary = f"{remote}.{uuid.uuid4().hex}.part"
+        try:
+            self.upload_file(source, temporary)
+            received = self.size_if_exists(temporary)
+            if received is not None and received != source.stat().st_size:
+                raise OSError(f"RomFS image transfer size mismatch: {remote}")
+            self._require_ftp().rename(temporary, remote)
+        except BaseException:
+            with suppress(*ftplib.all_errors):
+                self.delete_quiet(temporary)
+            raise
+        return remote
+
+    def check_loose_romfs_destination(self, data_dir: str) -> None:
+        # Some ftpsrv versions report size zero for a missing file. List the
+        # directory instead, from CWD because ftpsrv's MLSD ignores its argument.
+        self.mkdir_p(data_dir)
+        ftp = self._require_ftp()
+        ftp.cwd(data_dir)
+        lines: list[str] = []
+        try:
+            ftp.retrlines("MLSD", lines.append)
+            names = [entry.partition(" ")[2] for entry in lines]
+        except ftplib.error_perm as exc:
+            if not str(exc).startswith(("500", "501", "502", "504")):
+                raise
+            names = []
+            ftp.retrlines("NLST", names.append)
+        if any(posixpath.basename(name) == "romfs.bin" for name in names):
+            raise ValueError(f"Move {data_dir}/romfs.bin aside before deploying loose RomFS files; "
+                             "the game opens the image first.")
+
     def close(self) -> None:
         if self._ftp is None:
             return
@@ -505,7 +541,15 @@ def _build_full_upload_plan(
 
     if game_dir is not None and Path(game_dir).is_dir():
         if include_romfs:
-            for sub in ("exefs", "romfs"):
+            image = Path(game_dir) / "romfs.bin"
+            subdirs = ("exefs", "romfs")
+            if image.is_file():
+                if image.stat().st_size == 0:
+                    raise ValueError(f"Empty RomFS image: {image}")
+                # The runtime opens romfs.bin before checking the loose directory.
+                plan.insert(0, (image, _assert_writable_remote(f"{data_remote}/Orbitals_data/romfs.bin")))
+                subdirs = ("exefs",)
+            for sub in subdirs:
                 sub_dir = Path(game_dir) / sub
                 if sub_dir.is_dir():
                     extra_dirs, sub_uploads = _collect_tree_uploads(
@@ -573,13 +617,20 @@ def deploy_full_title(
     uploaded: list[str] = []
     skipped: list[str] = []
 
+    data_dir = f"{storage_root}/orbitals-ps5/Orbitals_data"
     with DkbFullFtpDeployer(host=host.strip(), port=port, ftp_factory=ftp_factory) as deployer:
+        if any(remote.startswith(f"{data_dir}/romfs/") for _, remote in plan):
+            deployer.check_loose_romfs_destination(data_dir)
         for remote_dir in dirs:
             deployer.mkdir_p(remote_dir)
             deployer.chmod_777(remote_dir)
             _log(f"mkdir {remote_dir}")
 
         for local_path, remote_path in plan:
+            if remote_path == f"{data_dir}/romfs.bin":
+                _log(f"upload RomFS image: {remote_path}")
+                uploaded.append(deployer.upload_romfs_image(local_path, remote_path))
+                continue
             local_size = local_path.stat().st_size
             if not force and local_size > SIZE_SKIP_MIN_BYTES and not _always_upload(remote_path):
                 remote_size = deployer.size_if_exists(remote_path)
