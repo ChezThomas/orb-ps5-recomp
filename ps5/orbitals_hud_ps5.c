@@ -120,8 +120,8 @@ static void load_ini_defaults_once(void) {
         char *ve = v + strlen(v);
         while (ve > v && isspace((unsigned char)ve[-1])) *--ve = 0;
         if (!strcasecmp(k, "ue_fps")) {
-            int fv = atoi(v);
-            atomic_store(&g_cfg_fps_cap, (fv >= 60) ? 60 : 30);
+            /* Locked to 30 FPS native simulation on PS5 (use FrameGen 2x for 60 Hz output). */
+            atomic_store(&g_cfg_fps_cap, 30);
         } else if (!strcasecmp(k, "display_resolution")) {
             int dr = atoi(v);
             if (dr == 1440 || dr == 2160)
@@ -135,7 +135,7 @@ static void load_ini_defaults_once(void) {
             if (!env_fg || !*env_fg) atomic_store(&g_cfg_framegen, atoi(v) ? 1 : 0);
         } else if (!strcasecmp(k, "ps5_hud")) {
             int hm = atoi(v);
-            if (hm >= ORB_HUD_OFF && hm <= ORB_HUD_MENU) {
+            if (hm >= ORB_HUD_OFF && hm <= ORB_HUD_MINI) {
                 atomic_store(&g_mode, hm);
                 atomic_store(&g_dirty, 1);
             }
@@ -250,12 +250,18 @@ static void save_orbitals_ini(uint64_t now_ns) {
 void orbitals_hud_cycle_mode(void) {
     load_ini_defaults_once();
     int m = atomic_load(&g_mode);
-    int next = (m == ORB_HUD_OFF) ? ORB_HUD_COMPACT : (m == ORB_HUD_COMPACT) ? ORB_HUD_MENU : ORB_HUD_OFF;
+    int next = (m == ORB_HUD_OFF)     ? ORB_HUD_MINI
+             : (m == ORB_HUD_MINI)    ? ORB_HUD_COMPACT
+             : (m == ORB_HUD_COMPACT) ? ORB_HUD_MENU
+                                      : ORB_HUD_OFF;
     atomic_store(&g_mode, next);
     atomic_store(&g_dirty, 1);
     char msg[96];
     snprintf(msg, sizeof msg, "[orbitals-hud] mode -> %d (%s)\n", next,
-             next == ORB_HUD_COMPACT ? "COMPACT" : next == ORB_HUD_MENU ? "CONTROL_DECK" : "OFF");
+             next == ORB_HUD_MINI    ? "MINI"
+           : next == ORB_HUD_COMPACT ? "COMPACT"
+           : next == ORB_HUD_MENU    ? "CONTROL_DECK"
+                                     : "OFF");
     orbitals_ps5_klog(msg);
 }
 
@@ -398,10 +404,8 @@ int orbitals_hud_update_pad(uint32_t p1_btns, int p1_conn, uint32_t p2_btns, int
                     changed_opt = 1;
                     break;
                 }
-                case 4: { /* Target FPS (30/60) */
-                    int cur = atomic_load(&g_cfg_fps_cap);
-                    atomic_store(&g_cfg_fps_cap, (cur == 30) ? 60 : 30);
-                    changed_opt = 1;
+                case 4: { /* Target FPS locked to 30 (60 Hz via FrameGen 2x) */
+                    atomic_store(&g_cfg_fps_cap, 30);
                     break;
                 }
                 case 5: { /* Dynamic Res ON/OFF */
@@ -705,6 +709,36 @@ static void format_active_res_badge(char *out, size_t n) {
     }
 }
 
+/* ---- Mode 3: Ultra-Compact 1-Line Mini Pill (FPS + Audio + Resolution) ---- */
+static void render_mini_hud(uint8_t *buf) {
+    const int x = 18, y = 16, w = 236, h = 28;
+    draw_chamfer_panel(buf, x, y, w, h, 7, COL_BG_TOP, COL_BG_BOT, COL_RIM_IN, COL_RIM_OUT, 1);
+
+    /* Crimson starburst */
+    draw_orbitals_starburst(buf, (float)(x + 15), (float)(y + 14), 8.0f, 9.0f);
+
+    /* FPS / FG2X */
+    float fps = atomic_load(&g_fps_ema);
+    int fg_on = atomic_load(&g_cfg_framegen);
+    float disp_fps = fg_on ? (fps * 2.0f > 60.0f ? 60.0f : fps * 2.0f) : fps;
+    Rgba fps_col = (disp_fps >= 27.5f) ? COL_GOOD : (disp_fps >= 19.5f) ? COL_WARN : COL_BAD;
+    char s_fps[24];
+    snprintf(s_fps, sizeof s_fps, "%4.1f %s", disp_fps, fg_on ? "FG2X" : "FPS");
+    draw_text(buf, x + 28, y + 10, 1, fps_col, s_fps);
+
+    /* Audio pill */
+    int aud_ok = (g_aud_drop_rate < 4);
+    draw_rect(buf, x + 98, y + 7, 52, 14, aud_ok ? (Rgba){16, 56, 46, 210} : (Rgba){76, 22, 26, 220});
+    draw_text(buf, x + 103, y + 10, 1, aud_ok ? COL_GOOD : COL_BAD, aud_ok ? "AUD OK" : "AUD DRP");
+
+    /* Active Resolution pill */
+    char res_badge[16];
+    format_active_res_badge(res_badge, sizeof res_badge);
+    int pending_res = (strchr(res_badge, '*') != NULL);
+    draw_rect(buf, x + 156, y + 7, 68, 14, pending_res ? (Rgba){72, 46, 14, 220} : COL_PILL_BG);
+    draw_text(buf, x + 162, y + 10, 1, pending_res ? COL_AMBER : COL_RIM_IN, res_badge);
+}
+
 static void render_compact_hud(uint8_t *buf) {
     const int x = 18, y = 16, w = 342, h = 114;
     draw_chamfer_panel(buf, x, y, w, h, 10, COL_BG_TOP, COL_BG_BOT, COL_RIM_IN, COL_RIM_OUT, 1);
@@ -847,7 +881,7 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
         "RESOLUTION",
         "UPSCALER (LIVE)",
         "SHARPNESS (LIVE)",
-        "TARGET FPS (RESTART)",
+        "TARGET FPS (LOCKED)",
         "DYNAMIC RESOLUTION",
         "SAVE TO ORBITALS.INI",
         "CLOSE CONTROL DECK",
@@ -860,7 +894,7 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
     else snprintf(vals[1], sizeof vals[1], "< AUTO >");
     snprintf(vals[2], sizeof vals[2], "< %s >", (up == 3) ? "FSR 1 EASU" : (up == 2) ? "SHARP CAS" : "STANDARD");
     snprintf(vals[3], sizeof vals[3], "< %d%% >", sh);
-    snprintf(vals[4], sizeof vals[4], "< %d FPS >", fps_cap);
+    snprintf(vals[4], sizeof vals[4], "30 FPS (60 FG2X)");
     snprintf(vals[5], sizeof vals[5], "< %s >", dyn ? "ON" : "OFF");
     snprintf(vals[6], sizeof vals[6], need_restart ? "RESTART REQUIRED" : (saved_toast ? "SAVED!" : "AUTO-SAVED"));
     snprintf(vals[7], sizeof vals[7], "EXIT");
@@ -909,7 +943,9 @@ int orbitals_hud_render_rgba(uint8_t *dst_rgba, uint64_t now_ns) {
     /* Render in cached CPU RAM first so alpha blending never reads back from WC GPU staging memory */
     static uint8_t s_cpu_rgba[ORBITALS_HUD_W * ORBITALS_HUD_H * 4u];
     memset(s_cpu_rgba, 0, sizeof s_cpu_rgba);
-    if (mode == ORB_HUD_COMPACT) {
+    if (mode == ORB_HUD_MINI) {
+        render_mini_hud(s_cpu_rgba);
+    } else if (mode == ORB_HUD_COMPACT) {
         render_compact_hud(s_cpu_rgba);
     } else if (mode == ORB_HUD_MENU) {
         render_control_deck(s_cpu_rgba, now_ns);
