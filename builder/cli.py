@@ -397,12 +397,27 @@ def run_full_build(
         decoder = kraken_dir / ("ooz_kraken.dll" if os.name == "nt" else "libooz_kraken.so")
         nxs_cache = work_root / "nxs_cache"
         nxs_work = work_root / "nxs_work"
+        romfs = resolved_game / "romfs"
+        image = resolved_game / "romfs.bin"
+        prepare = nx_dir / "nxs_prepare.py"
+        prep_env = None
+        if image.is_file():
+            from builder.romfs_shaders import image_version
+            romfs = image
+            # Use the image-aware driver with the selected upstream translator and decoder.
+            prepare = PROJECT_ROOT / "third_party/upstream/tools/nxshader/nxs_prepare.py"
+            prep_env = dict(os.environ, ORBITALS_SHADER_TOOL_DIR=str(nx_dir.resolve()))
+            version = image_version(image, image.stat())
+            # The loose shader driver clears its entire cache when its translator changes.
+            image_root = work_root / "nxs_images" / version
+            nxs_cache = image_root / "cache"
+            nxs_work = image_root / "work"
         prep_res = subprocess.run(
             [
                 sys.executable,
-                str(nx_dir / "nxs_prepare.py"),
+                str(prepare),
                 "--romfs",
-                str(resolved_game / "romfs"),
+                str(romfs),
                 "--cache",
                 str(nxs_cache),
                 "--work",
@@ -412,11 +427,13 @@ def run_full_build(
                 "--workers",
                 str(max(1, min(8, jobs))),
             ],
-            check=False,
+            check=False, env=prep_env,
         )
         # nxs_prepare.py exits 0 (all translated) or 2 (partial: e.g. 23,134/23,144 valid, 10 unsupported Ampere ops).
         if prep_res.returncode not in (0, 2) or not any((nxs_cache / "vk").glob("*.spv")):
             raise subprocess.CalledProcessError(prep_res.returncode, prep_res.args)
+        if romfs == image and image_version(image, image.stat()) != version:
+            raise ValueError(f"RomFS image changed during shader preparation: {image}")
         subprocess.run(
             [
                 sys.executable,
