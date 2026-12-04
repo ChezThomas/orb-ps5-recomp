@@ -19,6 +19,7 @@
 extern void dm_gfx_shot_at(const char *path) __attribute__((weak));
 extern void orbitals_ps5_sample_hot_chunks(const char *out_path, int duration_ms) __attribute__((weak));
 extern int32_t sceKernelUsleep(uint32_t microseconds);
+extern uint64_t plat_now_ns(void);
 
 static _Atomic uint64_t g_frame_count = 0;
 static _Atomic int g_started = 0;
@@ -30,8 +31,8 @@ void orbitals_ps5_watchdog_note_frame(uint64_t frame_count) {
 
 static void *watchdog_main(void *arg) {
     (void)arg;
-    uint64_t prev_frames = 0;
-    int ticks = 0;
+    uint64_t prev_ns = plat_now_ns();
+    uint64_t prev_frames = atomic_load_explicit(&g_frame_count, memory_order_relaxed);
 
     for (;;) {
         /* 1. Clean remote shutdown (Golden Rule 3.2) */
@@ -63,11 +64,12 @@ static void *watchdog_main(void *arg) {
             }
         }
 
-        /* 3. Periodic telemetry every 5 seconds (50 x 100 ms) */
-        if (++ticks >= 50) {
-            ticks = 0;
+        /* 3. Measure the full interval, including time spent handling flags. */
+        uint64_t cur_ns = plat_now_ns();
+        if (cur_ns >= prev_ns + 5000000000ULL) {
             uint64_t cur_frames = atomic_load_explicit(&g_frame_count, memory_order_relaxed);
-            double fps = (double)(cur_frames - prev_frames) / 5.0;
+            double fps = (double)(cur_frames - prev_frames) * 1e9 / (double)(cur_ns - prev_ns);
+            prev_ns = cur_ns;
             prev_frames = cur_frames;
 
             OrbitalsPs5Arena ar;
