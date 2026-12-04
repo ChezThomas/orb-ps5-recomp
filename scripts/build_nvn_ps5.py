@@ -808,6 +808,24 @@ static const vks_shader *fs_variant_l(const vks_shader *fs_, int flags) {
             "wchar_t *s = wcsrchr(out, L'\\\\'); if (!s) s = wcsrchr(out, L'/');",
             1,
         )
+        # Parse the two hexadecimal digits written for each pipeline state byte.
+        reader = "static void pw_read("
+        scan = 'if (sscanf(f2 + 2 * k, "%2x", &v) != 1) break;'
+        if reader in text and scan in text:
+            text = text.replace(reader, """static int pw_hex_digit(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+static int pw_state_byte(const char *text, unsigned *value) {
+    int hi = pw_hex_digit(text[0]), lo = pw_hex_digit(text[1]);
+    if (hi < 0 || lo < 0) return sscanf(text, "%2x", value) == 1;
+    *value = (unsigned)((hi << 4) | lo);
+    return 1;
+}
+""" + reader, 1)
+            text = text.replace(scan, "if (!pw_state_byte(f2 + 2 * k, &v)) break;", 1)
     elif name == "vk_replay.c":
         # Feed live GPU frame ms into the Orbitals PS5 HUD telemetry
         text = '#include "orbitals_hud_ps5.h"\n' + text
