@@ -109,6 +109,34 @@ def test_gui_verify_kit_and_connected_reconnect_labels() -> None:
     app.processEvents()
 
 
+def test_gui_apply_artwork_reports_unusable_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtGui import QImage
+    from builder.gui import PS5OrbitalsBuilderWindow
+
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    window = PS5OrbitalsBuilderWindow(lang="en", auto_connect_modal=False)
+    try:
+        cover = tmp_path / "cover.png"
+        image = QImage(1, 1, QImage.Format.Format_RGB32)
+        image.fill(0)
+        assert image.save(str(cover))
+        target = tmp_path / "existing-file"
+        target.write_bytes(b"keep")
+        window.cover_edit.setText(str(cover))
+        window.out_edit.setText(str(target))
+
+        window._on_apply_artwork()
+
+        log = window.log_box.toPlainText()
+        assert "[err] Artwork failed:" in log and str(target) in log
+        assert target.read_bytes() == b"keep"
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_build_and_dry_deploy_ffpkg_shadowmountplus(tmp_path: Path) -> None:
     import shutil
     import subprocess
