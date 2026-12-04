@@ -22,10 +22,11 @@ from builder.ffpkg import build_ffpkg
 from builder.ftp_deploy import (
     DEFAULT_SHADER_CACHE_DIR,
     DEFAULT_TITLE_DIR,
+    DeployResult,
     deploy_ffpkg,
     deploy_full_title,
 )
-from builder.game_source import resolve_game_source
+from builder.game_source import locate_extracted_dump, resolve_game_source
 
 UPSTREAM_ROOT = PROJECT_ROOT / "third_party" / "upstream"
 SDK_DIR = PROJECT_ROOT / "third_party" / "ps5-sdk"
@@ -427,6 +428,23 @@ def run_full_build(
     return resolved_game
 
 
+def deploy_title_from_input(
+    host: str, port: int, title_dir: Path, *, game_input: Path | None, **options: Any
+) -> DeployResult:
+    game_dir = None
+    if game_input is not None:
+        source = game_input.expanduser()
+        if source.is_dir() and ((source / "exefs").is_dir() or (source / "ent_table.bin").is_file()):
+            # A loose upload may contain only part of ExeFS or the entry table.
+            game_dir = locate_extracted_dump(source) or source
+        else:
+            work_root = title_dir.parent / "_work" if is_appimage_mode() else PROJECT_ROOT / "build"
+            game_dir = resolve_game_source(
+                source, work_dir=work_root / "game_data", upstream_root=resolve_upstream_root()
+            )
+    return deploy_full_title(host, port, title_dir, game_dir=game_dir, **options)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="ps5-orbitals-builder",
@@ -485,6 +503,7 @@ def main(argv: list[str] | None = None) -> int:
             generate_ps5_home_dds(sce_sys, options=art_opts)
         print(f"[ok] Artwork written to {sce_sys}")
 
+    deploy_input = args.game_dir
     if args.build:
         did_any = True
         game_dir = args.game_dir or (
@@ -493,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
         if game_dir is None:
             print(msg["need_game_dir"], file=sys.stderr)
             return 2
-        out = run_full_build(
+        deploy_input = run_full_build(
             game_dir=game_dir,
             title_dir=args.title_dir,
             shader_cache_dir=args.shader_cache_dir,
@@ -505,7 +524,7 @@ def main(argv: list[str] | None = None) -> int:
             artwork_options=art_opts,
             lang=args.lang,
         )
-        print(f"{msg['build_done']} {out}")
+        print(f"{msg['build_done']} {deploy_input}")
 
     if args.deploy_ftp:
         did_any = True
@@ -520,12 +539,12 @@ def main(argv: list[str] | None = None) -> int:
                 progress_cb=print,
             )
         else:
-            res = deploy_full_title(
+            res = deploy_title_from_input(
                 args.deploy_ftp,
                 port=args.ftp_port,
                 title_dir=args.title_dir,
                 shader_cache_dir=args.shader_cache_dir,
-                game_dir=args.game_dir,
+                game_input=deploy_input,
                 include_shaders=args.include_shaders,
                 storage_root=args.storage_root,
                 force=args.force,
