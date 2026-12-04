@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -288,17 +289,22 @@ def resolve_game_source(
             for p in extract_root.rglob("*")
             if p.is_file() and _normalized_suffix(p) in (NUP_SUFFIXES + ENCRYPTED_SWITCH_SUFFIXES)
         )
-        if len(nested) == 1:
-            return resolve_game_source(
-                nested[0],
+        if len(nested) != 1:
+            raise RuntimeError(
+                f"Extracted '{src.name}' into {extract_root}, but no valid exefs/ (main, sdk, rtld, main.npdm) was found."
+            )
+        # Move the container outside the directory the extractor will replace.
+        # Using the archive's stem keeps the result in the archive's own cache.
+        with tempfile.TemporaryDirectory(dir=work_dir) as staging:
+            container = Path(staging) / (safe_stem + nested[0].suffix)
+            nested[0].rename(container)
+            extracted = resolve_game_source(
+                container,
                 work_dir=work_dir,
                 upstream_root=upstream_root,
                 keys_path=keys_path,
                 log_cb=log_cb,
             )
-        raise RuntimeError(
-            f"Extracted '{src.name}' into {extract_root}, but no valid exefs/ (main, sdk, rtld, main.npdm) was found."
-        )
 
     stamp_path.write_text(json.dumps(want_stamp, indent=2), encoding="utf-8")
     _log(f"Ready extracted dump: {extracted}")
