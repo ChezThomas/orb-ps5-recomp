@@ -213,6 +213,52 @@ def test_gui_blocks_build_without_cover_and_logo(tmp_path: Path, monkeypatch: py
     app.processEvents()
 
 
+@pytest.mark.parametrize(("lang", "fail"), [("en", False), ("es", True)])
+def test_window_waits_for_build_before_closing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str, fail: bool
+) -> None:
+    from threading import Event
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    from builder import gui
+
+    release = Event()
+
+    def build(**_kwargs: object) -> Path:
+        if not release.wait(5):
+            raise RuntimeError("test timed out")
+        if fail:
+            raise RuntimeError("build failed")
+        return tmp_path
+
+    monkeypatch.setattr(gui, "run_full_build", build)
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    window = gui.PS5OrbitalsBuilderWindow(lang=lang, auto_connect_modal=False)
+    artwork = tmp_path / "cover.png"
+    artwork.touch()
+    window.game_edit.setText(str(tmp_path))
+    window.cover_edit.setText(str(artwork))
+    window.logo_edit.setText(str(artwork))
+    window.show()
+    window.btn_build.click()
+    try:
+        assert not window.close()
+        assert window.isVisible()
+        assert UI_STRINGS[lang]["close_while_busy"] in window.log_box.toPlainText()
+        release.set()
+        assert window._worker.wait(3000)
+        assert not window.close()  # The result is still queued on the GUI thread.
+        app.processEvents()
+        assert ("[err] build failed" if fail else "[ok] PS5 build") in window.log_box.toPlainText()
+        assert window.close()
+    finally:
+        release.set()
+        window._worker.wait(3000)
+        app.processEvents()
+        window.close()
+
+
 def test_resolve_sdk_from_appimage_out_dir_and_apply_artwork(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
