@@ -20,6 +20,7 @@ typedef enum OrbitalsHudMode {
     ORB_HUD_OFF = 0,
     ORB_HUD_COMPACT = 1,
     ORB_HUD_MENU = 2,
+    ORB_HUD_MINI = 3,
 } OrbitalsHudMode;
 
 /* Bitmask passed from orbitals_backend_ps5.c (PS5 raw pad buttons) */
