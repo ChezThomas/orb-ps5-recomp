@@ -261,6 +261,29 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         count=1,
         flags=re.S,
     )
+    # Keep the output clock running when the initial port open fails.
+    # Alternate upstream mixers may already manage their own device lifecycle.
+    port_recovery = {
+        "static int host_open(void){ return orbitals_audio_ps5_open(); }": (
+            "static int host_open(void){\n"
+            "  static u64 retry_at;\n"
+            "  u64 now=plat_ns();\n"
+            "  if(now<retry_at || audio_stopping()) return 0;\n"
+            "  if(orbitals_audio_ps5_open()) return 1;\n"
+            "  retry_at=now+1000000000ull;\n"
+            "  return 0;\n"
+            "}"
+        ),
+        "static int host_ready,host_tried;": "static int host_ready;",
+        "if(!host_tried){ host_tried=1; host_ready=host_open(); }": "if(!host_ready) host_ready=host_open(); ",
+        "  host_tried=1; host_ready=host_open();\n  if(host_ready && swr_aq_init(":
+            "  host_ready=host_open();\n  if(swr_aq_init(",
+        "  if(!host_ready) return;\n  if(!__atomic_load_n(&worker_running":
+            "  if(!__atomic_load_n(&worker_running",
+    }
+    if all(audio_c.count(old) == 1 for old in port_recovery):
+        for old, new in port_recovery.items():
+            audio_c = audio_c.replace(old, new, 1)
     audio_c = audio_c.replace(
         "while(sdl.queued(device)>48000*4/20 && !audio_stopping()) plat_sleep_ns(1000000);",
         "while(orbitals_audio_ps5_queued_bytes()>48000*4/50 && !audio_stopping()) plat_sleep_ns(1000000);",
