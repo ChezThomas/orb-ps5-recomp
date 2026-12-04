@@ -356,6 +356,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "btn_ftp_only": "FTP Upload Only",
         "btn_build": "Build PS5",
         "btn_build_deploy": "Build + Deploy to PS5",
+        "close_while_busy": "Wait for the current task to finish before closing the window.",
         "log_ready": f"[orb-ps5] PS5 Orb Builder ready ({TITLE_ID}). Pick your decrypted .nsp/folder or connect your PS5.",
         "err_no_game": "Select a decrypted .nsp / .nup or extracted game folder first.",
         "err_no_ip": "Enter your PS5 Local IP first.",
@@ -437,6 +438,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "btn_ftp_only": "Solo Subir FTP",
         "btn_build": "Compilar PS5",
         "btn_build_deploy": "Compilar + Subir a PS5",
+        "close_while_busy": "Espera a que termine la tarea antes de cerrar la ventana.",
         "log_ready": f"[orb-ps5] PS5 Orb Builder listo ({TITLE_ID}). Elige tu .nsp/carpeta desencriptada o conecta tu PS5.",
         "err_no_game": "Selecciona primero un archivo .nsp / .nup desencriptado o una carpeta del juego.",
         "err_no_ip": "Escribe primero la IP local de tu PS5.",
@@ -561,7 +563,7 @@ def format_ps5_structure_tree(
 
 def _build_qt_classes() -> Any:
     from PyQt6.QtCore import QPointF, Qt, QThread, QTimer, pyqtSignal
-    from PyQt6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
+    from PyQt6.QtGui import QBrush, QCloseEvent, QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -809,6 +811,7 @@ def _build_qt_classes() -> Any:
             self._lang = "es" if lang == "es" else "en"
             self._worker: TaskWorker | None = None
             self._connected = False
+            self._task_result_pending = False
             self._ps5_host = os.environ.get("PS5_HOST", "")
             self._ps5_port = int(os.environ.get("PS5_PORT", "2121"))
             self._storage_targets: list[PS5StorageTarget] = default_storage_targets()
@@ -1577,9 +1580,17 @@ def _build_qt_classes() -> Any:
                 self._log(f"[err] Artwork failed: {exc}")
 
         def _is_busy(self) -> bool:
-            return self._worker is not None and self._worker.isRunning()
+            return self._task_result_pending or (self._worker is not None and self._worker.isRunning())
+
+        def closeEvent(self, event: QCloseEvent) -> None:
+            if self._is_busy():
+                event.ignore()
+                self._log(UI_STRINGS[self._lang]["close_while_busy"])
+                return
+            super().closeEvent(event)
 
         def _set_busy(self, busy: bool, *, label: str = "") -> None:
+            self._task_result_pending = busy
             for w in (
                 self.stack,
                 self.btn_es,
