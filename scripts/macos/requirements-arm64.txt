@@ -1,0 +1,5 @@
+# macOS release wheels for the bundled CPython 3.13 interpreter.
+pillow==13.0.0 --hash=sha256:f11a3c1358bb3c68012a7b1f41b223c3db9f7bfde90b481df028cfe1c3363313
+PyQt6==6.12.1 --hash=sha256:f3c5588b42e786e25d94e070366762225a863de77c884a6aabc7553a9eeb98ad
+PyQt6-Qt6==6.12.1 --hash=sha256:79ffa2afd4d196bd24ea91c798927b047f15a2cda24fdcab5b1b96df2c84d1ef
+PyQt6-sip==13.13.1 --hash=sha256:748b2d4c238fc1b9c1d37fc702050c481fd83be81909112e079bb8f32b937e99

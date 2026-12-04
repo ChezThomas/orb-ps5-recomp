@@ -4,7 +4,9 @@
 [![Target: PlayStation 5 (RADV NAVI21)](https://img.shields.io/badge/Target-PS5%20Fat%2FSlim%20(RADV%20NAVI21)-00439C.svg)](docs/ps5_vk_caps.json)
 [![Format: ShadowMountPlus .ffpkg (UFS2)](https://img.shields.io/badge/Format-ShadowMountPlus%20.ffpkg%20(UFS2)-36c98e.svg)](builder/ffpkg.py)
 
-> Unofficial native static recompilation port of ***Orbitals*** (Nintendo Switch 2) for **PlayStation 5 (Fat / Slim / Pro)** using AArch64→C static recompilation + Vulkan 1.3 (`RADV NAVI21`), built on **[OrbitalsPCRecomp](https://github.com/Dimi-Sama/OrbitalsPCRecomp)** and **SwitchRecomp**. **100% self-contained and offline** — requires only a local PS5 SDK and your own legally obtained decrypted copy of the game. **This repository contains ZERO game files, keys, pre-translated shaders, or copyrighted artwork.**
+> Unofficial native static recompilation port of ***Orbitals*** (Nintendo Switch 2) for **PlayStation 5 (Fat / Slim / Pro)** using AArch64→C static recompilation + Vulkan 1.3 (`RADV NAVI21`), built on **[OrbitalsPCRecomp](https://github.com/Dimi-Sama/OrbitalsPCRecomp)** and **SwitchRecomp**. Building the title requires a compatible PS5 homebrew SDK, host tools, and your own legally obtained game files. **This repository contains ZERO game files, keys, pre-translated shaders, or copyrighted artwork.**
+
+[Open the Builder and prepare your files](#desktop-builder-quick-start) · [Package the Builder from source](#package-the-builder-from-source)
 
 ---
 
@@ -31,9 +33,9 @@
 |---|---|
 | **All-in-One `.ffpkg` (ShadowMountPlus)** | Packs the entire read-only title into a single FreeBSD UFS2 image (`PPSA99201.ffpkg`) using bundled **`tools/ufs2tool/UFS2Tool.dll`** (BSD-2-Clause, `newfs -b 65536 -f 65536` + mandatory `fsck_ufs -nf` verification). Mounted read-only at `/app0` (`eboot.bin`, `sce_module/`, `sce_sys/`, `exefs/`, `romfs/`, `ent_table.bin`, `orbitals_shaders.pack`, `pipeline_seed.tsv`, and default `Orbitals.ini`), while `/data/orbitals-ps5/` keeps `saves/`, `radv-shader-cache/`, `logs/`, and `Orbitals.ini` writable. **100% backward-compatible with loose-folder installs.** |
 | **In-Game `L3 + R3` 3-Mode HUD** | 100% English ASCII overlay cycling `OFF` → **`MINI`** (ultra-compact 1-line pill: `★ 60.0 FG2X \| AUD OK \| 1440P`) → **`COMPACT`** (frametime graph + DMEM/FMEM + live resolution badge) → **`CONTROL DECK`** (`FrameGen 2×` live, `Resolution` `AUTO/540P–1080P` live + `1440P/4K EXP (RESTART)`, `Upscaler` `Standard/Sharp CAS/FSR1 EASU`, `Sharpness`, `Target FPS (LOCKED)` at `30 FPS (60 FG2X)`), auto-saving to `/data/orbitals-ps5/Orbitals.ini`. |
-| **Desktop Builder GUI & AppImage** | PyQt6 **PS5 Orb Builder** with a *Retro-Anime Cosmic HUD* theme, live stage progress bar, strict full-UI locking during build/deploy, and portable Linux **`PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`** (~4.2 MiB, downloadable from **Releases**). Bilingual **EN / ES** UI, startup PS5 FTP connection modal with **automatic storage detection** (Internal `/data`, M.2 NVMe `/mnt/ext1`, USB `/mnt/usb0`), live PS5 layout preview, and **save-safe** FTP deployment. |
-| **100% Self-Contained & Offline** | Bundles the minimal SwitchRecomp subset (`third_party/upstream/`), `.nup` extractor (`launcher/nup.py`), offline shader translator (`tools/nxshader/`), SHA-256 verified Kraken decoder (`kraken.cpp`), UFS2 packager (`tools/ufs2tool/`), and `1,656`-pipeline seed (`ps5/pipeline_seed.tsv`) inside both the repo and the AppImage. **Only external dependency: `third_party/ps5-sdk`.** |
-| **Decrypted Input Only** | Accepts decrypted **`.nup`**, **`.nsp`**, or extracted `exefs/` + `romfs/` folders directly (no `.xci` or `prod.keys` required). |
+| **Desktop Builder** | English and Spanish GUI for selecting game files, preparing artwork, checking the SDK, and building or deploying a title. See the [desktop quick start](#desktop-builder-quick-start) for each platform. |
+| **Bundled tools** | Includes the recompiler sources, .nup reader, shader translator, UFS2 packager and pipeline seed. The PS5 SDK and host build tools are supplied separately. |
+| **Game input** | A decrypted `.nup` or an extracted game folder works without a key file. Raw `.nsp` and `.xci` require a separate extractor and keys. See [Choose your game input](#2-choose-your-game-input). |
 | **Auto-Sized 4K PS5 Artwork** | Automatically generates `icon0.png` (512×512), `pic0.dds` & `pic1.dds` (3840×2160 `DX10 BC7_UNORM`), and `param.json` (`PPSA99201`) from your Cover image (local file or URL) and transparent PNG Logo (both required in the Builder GUI). |
 | **Static Recompiled Binary** | Fully static link without `dlopen` (`swr_module_static`), `CODE_BASE = 0x40000000` (`1 GiB`), AOT auto-discovery + address-range PGO (`-O3 -mavx2` inline FMA3/SIMD), and offloaded `ent_table.bin` (`32.8 MiB`, 4.30M entries) keeping `eboot.bin` lean (`-85.7 MiB`). |
 | **PS5 Virtual Memory & Graphics** | `sceKernelReserveVirtualRange` + 64 KiB DMEM demand-commit with native 16 KiB pages (`ps5/orbitals_vm_ps5.c`). Static NVN2 → Vulkan 1.3 (`libnvn_ps5.a`) with `btex_view` (Niagara ribbon / Deep Matter Caves `#31` fix) linked against `libvulkan_radeon.ps5.a` (`RADV NAVI21`) + `VK_KHR_display` (`1080p` / `1440p` / `4K`). |
@@ -81,12 +83,44 @@
 
 ---
 
-## Quick Start with AppImage (Recommended)
+## Desktop Builder quick start
 
-### Linux Host Requirements
-- **PS5 Homebrew SDK** (`clang`, `ld.lld`, `llvm-nm`, `ps5-native-tool`, `libvulkan_radeon.ps5.a`, `libps5platform.a`).
-- **`python3`**, **`PyQt6`**, **`Pillow`**, **`g++`** (for building `libooz_kraken.so`), **`glslang` / `spirv-val` / `spirv-opt`**, and **`.NET 10` (`dotnet`)** (for `nxshader` and `UFS2Tool.dll`).
-- Your own legally obtained decrypted copy of *Orbitals* (`.nup`, `.nsp`, or `exefs/` + `romfs/` folder).
+### 1. Open the Builder
+
+These steps use this fork’s desktop preview. Choose the file for your computer from the supplied review files, or from [this fork’s releases](https://github.com/ZenKhalil/orb-ps5-recomp/releases) once published. The [original upstream Linux release](https://github.com/Cloudiny/orb-ps5-recomp/releases/tag/v0.2.1-ps5) has an earlier interface.
+
+| Computer | Steps |
+|---|---|
+| Apple Silicon Mac, macOS 14.4+ | Extract `PS5OrbitalsBuilder-v0.2.1-macos-arm64.zip`, move **PS5 Orbitals Builder.app** to Applications, and double-click it. Python and Qt are included. The preview is ad-hoc signed. A downloaded copy may be blocked by Gatekeeper pending Developer ID signing and notarization. |
+| Windows x64 | Right-click `PS5OrbitalsBuilder-v0.2.1-windows-x64.zip` and choose **Extract All**. Open the extracted folder and double-click **PS5 Orbitals Builder.exe**. Keep the executable, `runtime`, and `project` together. Python and Qt are included. |
+| Linux x86-64 | Install Python 3, PyQt6, and Pillow. Open a terminal in the download folder, run `chmod +x PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`, then `./PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`. |
+
+You can open the desktop app, review settings, and run **Verify Kit** before connecting a PS5. Linux x86-64 is the documented host for a full title build. A Linux SDK contains Linux executables. If that is the kit you have, run the Linux build instructions on a Linux x86-64 system. Full title builds on native macOS and Windows are unverified.
+
+### 2. Choose your game input
+
+In **1. Build & Shaders**, select one of the first two options below.
+
+| What you have | What to select | Keys |
+|---|---|---|
+| Your own decrypted `.nup` | Click **Choose file** and pick the `.nup`. | No key file is required. |
+| Your own extracted game | Click **Folder** and select the parent directory that contains both `exefs/` and `romfs/`. | No key file is required. |
+| A raw `.nsp` or `.xci` | The stock Builder cannot open it directly. Use a decrypted `.nup` or an already-extracted folder. Renaming a file does not convert it. | The optional source-code integration for these formats requires **both** a separate extractor and your own `prod.keys`. The release supplies neither. |
+
+Keep keys, game files and resulting game packages on your own system.
+
+### 3. Check the build tools
+
+1. Obtain a compatible local **PS5 homebrew SDK** for your build host. In **PS5 homebrew SDK folder**, select the directory containing `kit/` and `tools/`.
+2. On the Linux build host, install a C/C++ toolchain (`gcc` and `g++`), glslang, SPIR-V Tools (`spirv-val` and `spirv-opt`), and the .NET 10 runtime. Use a writable **Output Folder** on a drive with room for the files below.
+3. Click **Verify Kit** and read the log. Check the SDK and bundled sources first. The executable and shaders are generated during the build, so **NOT BUILT** for these items is normal on first launch.
+
+### 4. Build first, deploy when ready
+
+1. Under **1. Build & Shaders**, enable shader pre-translation and the all-in-one `.ffpkg` option.
+2. Under **2. PS5 Layout & Art**, choose a cover image and a transparent PNG logo.
+3. Click **Build PS5**. After a successful build, look in your selected output folder for **`PPSA99201.ffpkg`**. This package includes your game data.
+4. To deploy later, keep the same output folder and package option selected. Start `ftpsrv` on your PS5, click **Connect to PS5**, enter its local IP and FTP port (default `2121`), choose the storage drive, and click **FTP Upload Only**. Mount the package using ShadowMountPlus on your console.
 
 ### Disk Space Requirements
 
@@ -97,36 +131,21 @@
 | Final All-in-One `PPSA99201.ffpkg` (PC output) | ~14.4 GB | Single UFS2 image (can be deleted after FTP deploy) |
 | **PS5 Console Storage** | **~14.5 GB** | `<storage>/homebrew/PPSA99201.ffpkg` + `/data/orbitals-ps5/` |
 
-### 1. Download from Releases OR Build the AppImage from Source
+### Package the Builder from source
 
-You can download the pre-built **`PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`** directly from **[GitHub Releases](../../releases)** and run it with `ORBITALS_PS5_SDK_SRC=/path/to/ps5-kit ./PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`, or build it from source:
+Run the command for your target from the repository root. Packaging the desktop tool does not require game files, keys, or the PS5 SDK. Each command writes its release file under `out/`.
 
-```bash
-git clone <REPO_URL>
-cd orbitals-ps5-recomp
+| Target | Packaging host and tools | Command |
+|---|---|---|
+| macOS ARM64 ZIP | Apple Silicon Mac, Xcode Command Line Tools, Python 3.11+ and Pillow | `python3 scripts/make_macos_release.py` |
+| Windows x64 ZIP | Python 3.10+, Pillow, and `lief==0.17.6` | `python scripts/make_windows_builder.py` |
+| Linux x64 AppImage | Linux x86-64, Python 3, Pillow, `appimagetool` and `unsquashfs` | `python3 scripts/make_appimage.py` |
 
-# Stage your local PS5 SDK (only external dependency)
-python3 scripts/setup_ps5_sdk.py --sdk-src /path/to/ps5-kit
-
-# Build the self-contained AppImage (~4.2 MiB)
-python3 scripts/make_appimage.py
-
-# Launch PS5 Orb Builder GUI
-./out/PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage
-```
-
-> **Tip:** When running the AppImage outside the repo folder, point it to your SDK via `ORBITALS_PS5_SDK_SRC=/path/to/ps5-kit ./PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`. For verbose PS5 `stderr` debug logs, create an empty `/data/orbitals-ps5/verbose.flag` file on the console (`stderr` is silenced by default to avoid PS5 VFS stalls).
-
-### 2. Inside PS5 Orb Builder
-1. **Connect to PS5:** Start `ftpsrv` on your PS5, enter its local IP + port (`2121`), and select your target drive (`/data`, `/mnt/ext1` M.2 NVMe, or `/mnt/usb0`).
-2. **Tab `△ 1. Build & Shaders`:** Select your decrypted `.nup` / `.nsp` / game folder and keep **Pre-translate all 23,134 shaders** and **Package as All-in-One UFS2 `.ffpkg` for ShadowMountPlus** checked.
-3. **Tab `□ 2. PS5 Layout & Art`:** Pick both your Cover image (local file or URL) and transparent PNG Logo (both required before building).
-4. **Click `⚡ Build & Deploy to PS5`:** Extracts the game, recompiles (`-Os` + AOT auto-discovery + address-range PGO), links and signs `eboot.bin`, generates 4K BC7 artwork, pre-translates all 23,134 shaders offline, packs `PPSA99201.ffpkg` (with 1,656 pre-warmed pipelines), and uploads it via FTP to `<storage>/homebrew/PPSA99201.ffpkg`.
-5. **On PS5:** Mount `PPSA99201.ffpkg` with **ShadowMountPlus** and launch.
-
----
+The macOS and Windows packaging scripts download pinned runtime dependencies. To verify a download against its accompanying `.sha256`, use `shasum -a 256 -c FILENAME.sha256` on macOS or `sha256sum -c FILENAME.sha256` on Linux. On Windows, use `Get-FileHash .\FILENAME.zip -Algorithm SHA256` in PowerShell and compare the hash with the one in `FILENAME.zip.sha256`.
 
 ## Launch the desktop GUI on macOS
+
+The commands below are for developers running a checkout. Users of the macOS ZIP can open the included app directly.
 
 From a source checkout on your Mac, run the following commands to create a
 Python environment and generate a Finder launcher.
@@ -170,7 +189,7 @@ python3 -m builder.cli --pack-ffpkg \
 
 Contributions and pull requests are very welcome!
 
-- **Windows Builder (Help Wanted):** This port and its Builder AppImage are developed and tested exclusively on **Linux (`x86_64`)**. I do not have a Windows machine or the time to maintain and test a Windows build — **contributors willing to create, package, and test a Windows Builder (GUI / `.exe`) are warmly welcome** to open an issue or pull request.
+- **Desktop Builder testing:** Reports from Windows x64 and Apple Silicon users are welcome. Include the OS version, Builder version, and the step that failed.
 - **Vulkan Pipeline Seed (`ps5/pipeline_seed.tsv`):** When playing through later chapters on PS5, the runtime appends device-independent pipeline state hashes to `/data/orbitals-ps5/Orbitals_nvn/vk/pipelines.tsv` (pure hashes, zero game data). PRs merging additional chapter entries into `ps5/pipeline_seed.tsv` help eliminate first-run pipeline stutter for everyone.
 
 ---

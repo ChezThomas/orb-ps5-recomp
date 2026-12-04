@@ -11,6 +11,7 @@ TITLE_ID = "PPSA99201"
 REMOTE_TITLE_ROOT = f"/data/homebrew/{TITLE_ID}"
 REMOTE_DATA_ROOT = "/data/orbitals-ps5"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+BUILDER_ICON = PROJECT_ROOT / "builder/assets/builder-icon.png"
 
 
 def bundled_pipeline_seed() -> Path | None:
@@ -24,6 +25,7 @@ def bundled_pipeline_seed() -> Path | None:
 
 
 __all__ = [
+    "BUILDER_ICON",
     "PROJECT_ROOT",
     "REMOTE_DATA_ROOT",
     "REMOTE_TITLE_ROOT",

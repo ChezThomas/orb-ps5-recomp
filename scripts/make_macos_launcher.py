@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Create a Finder launcher for the Builder in this source checkout."""
 
+import importlib.util
 import os
 import plistlib
 import shlex
@@ -13,19 +14,33 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from builder import __version__
 
 
+def write_app_icon(master: Path, resources: Path) -> Path:
+    from PIL import Image
+
+    resources.mkdir(parents=True, exist_ok=True)
+    icon = resources / "Builder.icns"
+    with Image.open(master) as image:
+        image.save(icon, format="ICNS")
+    return icon
+
+
 def create_launcher(checkout: Path, python: Path, app: Path) -> None:
     contents = app / "Contents"
     macos = contents / "MacOS"
     macos.mkdir(parents=True, exist_ok=True)
+    info = {
+        "CFBundleExecutable": "launch",
+        "CFBundleIdentifier": "io.github.cloudiny.orb-ps5-recomp.builder",
+        "CFBundleName": "PS5 Orbitals Builder",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": __version__,
+        "CFBundleVersion": __version__,
+    }
+    master = checkout / "builder/assets/builder-icon.png"
+    if master.is_file() and importlib.util.find_spec("PIL") is not None:
+        info["CFBundleIconFile"] = write_app_icon(master, contents / "Resources").name
     with (contents / "Info.plist").open("wb") as stream:
-        plistlib.dump({
-            "CFBundleExecutable": "launch",
-            "CFBundleIdentifier": "io.github.cloudiny.orb-ps5-recomp.builder",
-            "CFBundleName": "PS5 Orbitals Builder",
-            "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": __version__,
-            "CFBundleVersion": __version__,
-        }, stream)
+        plistlib.dump(info, stream)
 
     launcher = macos / "launch"
     checkout = checkout.resolve()
