@@ -40,6 +40,7 @@ void orbitals_hud_note_audio_underruns(uint64_t underruns);
 
 /* Live present settings synchronized with vk_present.c */
 void orbitals_hud_sync_present_state(int *upscale_io, float *sharpness_io);
+void orbitals_hud_set_display_refresh(int hz);
 int orbitals_hud_framegen_enabled(void);
 void orbitals_hud_set_framegen(int enabled);
 
