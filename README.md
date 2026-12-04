@@ -31,7 +31,7 @@
 |---|---|
 | **All-in-One `.ffpkg` (ShadowMountPlus)** | Packs the entire read-only title into a single FreeBSD UFS2 image (`PPSA99201.ffpkg`) using bundled **`tools/ufs2tool/UFS2Tool.dll`** (BSD-2-Clause, `newfs -b 65536 -f 65536` + mandatory `fsck_ufs -nf` verification). Mounted read-only at `/app0` (`eboot.bin`, `sce_module/`, `sce_sys/`, `exefs/`, `romfs/`, `ent_table.bin`, `orbitals_shaders.pack`, `pipeline_seed.tsv`, and default `Orbitals.ini`), while `/data/orbitals-ps5/` keeps `saves/`, `radv-shader-cache/`, `logs/`, and `Orbitals.ini` writable. **100% backward-compatible with loose-folder installs.** |
 | **In-Game `L3 + R3` 3-Mode HUD** | 100% English ASCII overlay cycling `OFF` → **`MINI`** (ultra-compact 1-line pill: `★ 60.0 FG2X \| AUD OK \| 1440P`) → **`COMPACT`** (frametime graph + DMEM/FMEM + live resolution badge) → **`CONTROL DECK`** (`FrameGen 2×` live, `Resolution` `AUTO/540P–1080P` live + `1440P/4K EXP (RESTART)`, `Upscaler` `Standard/Sharp CAS/FSR1 EASU`, `Sharpness`, `Target FPS (LOCKED)` at `30 FPS (60 FG2X)`), auto-saving to `/data/orbitals-ps5/Orbitals.ini`. |
-| **Desktop Builder GUI & AppImage** | PyQt6 **PS5 Orb Builder** with a *Retro-Anime Cosmic HUD* theme, live stage progress bar, strict full-UI locking during build/deploy, and portable Linux **`PS5OrbitalsBuilder-v0.2.0-linux-x64.AppImage`** (~4.2 MiB, downloadable from **Releases**). Bilingual **EN / ES** UI, startup PS5 FTP connection modal with **automatic storage detection** (Internal `/data`, M.2 NVMe `/mnt/ext1`, USB `/mnt/usb0`), live PS5 layout preview, and **save-safe** FTP deployment. |
+| **Desktop Builder GUI & AppImage** | PyQt6 **PS5 Orb Builder** with a *Retro-Anime Cosmic HUD* theme, live stage progress bar, strict full-UI locking during build/deploy, and portable Linux **`PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`** (~4.2 MiB, downloadable from **Releases**). Bilingual **EN / ES** UI, startup PS5 FTP connection modal with **automatic storage detection** (Internal `/data`, M.2 NVMe `/mnt/ext1`, USB `/mnt/usb0`), live PS5 layout preview, and **save-safe** FTP deployment. |
 | **100% Self-Contained & Offline** | Bundles the minimal SwitchRecomp subset (`third_party/upstream/`), `.nup` extractor (`launcher/nup.py`), offline shader translator (`tools/nxshader/`), SHA-256 verified Kraken decoder (`kraken.cpp`), UFS2 packager (`tools/ufs2tool/`), and `1,656`-pipeline seed (`ps5/pipeline_seed.tsv`) inside both the repo and the AppImage. **Only external dependency: `third_party/ps5-sdk`.** |
 | **Decrypted Input Only** | Accepts decrypted **`.nup`**, **`.nsp`**, or extracted `exefs/` + `romfs/` folders directly (no `.xci` or `prod.keys` required). |
 | **Auto-Sized 4K PS5 Artwork** | Automatically generates `icon0.png` (512×512), `pic0.dds` & `pic1.dds` (3840×2160 `DX10 BC7_UNORM`), and `param.json` (`PPSA99201`) from your Cover image (local file or URL) and transparent PNG Logo (both required in the Builder GUI). |
@@ -99,7 +99,7 @@
 
 ### 1. Download from Releases OR Build the AppImage from Source
 
-You can download the pre-built **`PS5OrbitalsBuilder-v0.2.0-linux-x64.AppImage`** directly from **[GitHub Releases](../../releases)** and run it with `ORBITALS_PS5_SDK_SRC=/path/to/ps5-kit ./PS5OrbitalsBuilder-v0.2.0-linux-x64.AppImage`, or build it from source:
+You can download the pre-built **`PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`** directly from **[GitHub Releases](../../releases)** and run it with `ORBITALS_PS5_SDK_SRC=/path/to/ps5-kit ./PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`, or build it from source:
 
 ```bash
 git clone <REPO_URL>
@@ -112,10 +112,10 @@ python3 scripts/setup_ps5_sdk.py --sdk-src /path/to/ps5-kit
 python3 scripts/make_appimage.py
 
 # Launch PS5 Orb Builder GUI
-./out/PS5OrbitalsBuilder-v0.2.0-linux-x64.AppImage
+./out/PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage
 ```
 
-> **Tip:** When running the AppImage outside the repo folder, point it to your SDK via `ORBITALS_PS5_SDK_SRC=/path/to/ps5-kit ./PS5OrbitalsBuilder-v0.2.0-linux-x64.AppImage`. For verbose PS5 `stderr` debug logs, create an empty `/data/orbitals-ps5/verbose.flag` file on the console (`stderr` is silenced by default to avoid PS5 VFS stalls).
+> **Tip:** When running the AppImage outside the repo folder, point it to your SDK via `ORBITALS_PS5_SDK_SRC=/path/to/ps5-kit ./PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage`. For verbose PS5 `stderr` debug logs, create an empty `/data/orbitals-ps5/verbose.flag` file on the console (`stderr` is silenced by default to avoid PS5 VFS stalls).
 
 ### 2. Inside PS5 Orb Builder
 1. **Connect to PS5:** Start `ftpsrv` on your PS5, enter its local IP + port (`2121`), and select your target drive (`/data`, `/mnt/ext1` M.2 NVMe, or `/mnt/usb0`).
@@ -148,7 +148,7 @@ pipeline is currently tested on Linux x86-64.
 
 ```bash
 # Check environment readiness
-./out/PS5OrbitalsBuilder-v0.2.0-linux-x64.AppImage --check --lang en
+./out/PS5OrbitalsBuilder-v0.2.1-linux-x64.AppImage --check --lang en
 
 # Full build from scratch + offline shader pre-translation + .ffpkg packaging
 python3 -m builder.cli --build \
