@@ -28,6 +28,7 @@ void orbitals_hud_cycle_mode(void);
 int orbitals_hud_get_mode(void);
 int orbitals_hud_is_visible(void);
 int orbitals_hud_menu_open(void);
+int orbitals_hud_took_stick_chord(int slot);  /* slot 0 or 1, for this poll */
 
 /* Feed 1P/2P raw DualSense button masks (edge-detected internally).
  * Returns 1 if the Control Deck menu consumed 1P input (caller should zero game pad 1P). */

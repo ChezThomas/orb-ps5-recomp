@@ -334,14 +334,26 @@ void orbitals_hud_sync_present_state(int *upscale_io, float *sharpness_io) {
     }
 }
 
+/* Written and read on the frontend thread during the same controller poll. */
+static int chord_players;
+
+int orbitals_hud_took_stick_chord(int slot) {
+    return (chord_players & (1 << slot)) != 0;
+}
+
 int orbitals_hud_update_pad(uint32_t p1_btns, int p1_conn, uint32_t p2_btns, int p2_conn, uint64_t now_ns) {
     atomic_store(&g_p1_conn, p1_conn ? 1 : 0);
     atomic_store(&g_p2_conn, p2_conn ? 1 : 0);
 
-    int combo = ((p1_btns & (HUD_BTN_L3 | HUD_BTN_R3)) == (HUD_BTN_L3 | HUD_BTN_R3)) ||
-                ((p2_btns & (HUD_BTN_L3 | HUD_BTN_R3)) == (HUD_BTN_L3 | HUD_BTN_R3));
+    int was_menu = atomic_load(&g_mode) == ORB_HUD_MENU;
+    const uint32_t sticks = HUD_BTN_L3 | HUD_BTN_R3;
+    int p1_combo = (p1_btns & sticks) == sticks;
+    int p2_combo = (p2_btns & sticks) == sticks;
+    int combo = p1_combo || p2_combo;
+    chord_players = 0;
     if (combo && !g_combo_held && (now_ns - g_last_combo_ns > 250000000ULL)) {
         g_last_combo_ns = now_ns;
+        chord_players = p1_combo | (p2_combo << 1);
         orbitals_hud_cycle_mode();
     }
     g_combo_held = combo;
@@ -350,7 +362,7 @@ int orbitals_hud_update_pad(uint32_t p1_btns, int p1_conn, uint32_t p2_btns, int
     uint32_t rising = p1_btns & ~g_prev_p1_btns;
     g_prev_p1_btns = p1_btns;
 
-    if (mode != ORB_HUD_MENU) return 0;
+    if (mode != ORB_HUD_MENU) return was_menu;
 
     if (rising && (now_ns - g_last_nav_ns > 90000000ULL)) {
         g_last_nav_ns = now_ns;
