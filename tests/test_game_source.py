@@ -148,6 +148,38 @@ def test_resolve_nup_delegates_to_extract_nup(tmp_path: Path) -> None:
     assert "extract_nup.py" in m_run.call_args[0][0][1]
 
 
+@pytest.mark.parametrize("member", ["Game.nup", "folder/Other.nup"])
+def test_wrapped_container_reuses_archive_cache(tmp_path: Path, member: str) -> None:
+    archive = tmp_path / "Game.zip"
+    work = tmp_path / "work"
+    upstream = tmp_path / "upstream"
+    tools = upstream / "tools"
+    tools.mkdir(parents=True)
+    (tools / "extract_nup.py").touch()
+
+    def fake_extract(cmd: list[str], check: bool) -> None:
+        contents = Path(cmd[2]).read_bytes()
+        dump = _create_fake_dump(Path(cmd[cmd.index("--out") + 1]) / "base")
+        (dump / "exefs" / "main").write_bytes(contents)
+
+    with mock.patch("builder.game_source.subprocess.run", side_effect=fake_extract) as extract:
+        for count, contents in enumerate((b"first", b"replacement"), start=1):
+            with zipfile.ZipFile(archive, "w") as wrapped:
+                wrapped.writestr(member, contents)
+            resolved = resolve_game_source(archive, work_dir=work, upstream_root=upstream)
+            assert (resolved / "exefs" / "main").read_bytes() == contents
+            with mock.patch("builder.game_source._safe_extract_zip", side_effect=AssertionError("cache miss")):
+                assert resolve_game_source(archive, work_dir=work, upstream_root=upstream) == resolved
+            assert extract.call_count == count
+
+        other_archive = tmp_path / "Second.zip"
+        with zipfile.ZipFile(other_archive, "w") as wrapped:
+            wrapped.writestr(member, b"independent")
+        other = resolve_game_source(other_archive, work_dir=work, upstream_root=upstream)
+        assert (other / "exefs" / "main").read_bytes() == b"independent"
+        assert (resolved / "exefs" / "main").read_bytes() == b"replacement"
+
+
 def test_resolve_xci_requires_keys_and_delegates(tmp_path: Path) -> None:
     fake_upstream = tmp_path / "upstream"
     (fake_upstream / "tools").mkdir(parents=True)
