@@ -100,10 +100,9 @@ static void *audio_drain_thread(void *arg) {
     _Alignas(64) int16_t grain[ORB_AUDIO_GRAIN * 2u];
     while (!atomic_load_explicit(&g_stop, memory_order_acquire)) {
         ring_drain(grain, ORB_AUDIO_GRAIN);
-        if (g_handle >= 0) {
-            (void)sceAudioOutOutput(g_handle, grain);
-        } else {
-            (void)sceKernelUsleep(5333u);
+        if (g_handle < 0 || sceAudioOutOutput(g_handle, grain) < 0) {
+            /* Failed submissions can return immediately. Keep advancing at the device rate. */
+            (void)sceKernelUsleep(ORB_AUDIO_GRAIN * 1000000u / ORB_AUDIO_FREQ);
         }
     }
     return NULL;
