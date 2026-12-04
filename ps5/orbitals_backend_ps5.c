@@ -427,6 +427,8 @@ void video_poll(void) {
     PadState staged[2];
     int staged_conn[2] = { 0, 0 };
     uint32_t raw_btns[2] = { 0, 0 };
+    PadMotion samples[2];
+    bool have_sample[2] = {false, false};
 
     for (int s = 0; s < 2; ++s) {
         PadState ps;
@@ -457,13 +459,8 @@ void video_poll(void) {
                     m.accel[0] = d.acceleration.x * 9.80665f;
                     m.accel[1] = d.acceleration.y * 9.80665f;
                     m.accel[2] = d.acceleration.z * 9.80665f;
-                    u16 zl = (u16)((uint32_t)d.l2 * 128u);
-                    /* The gyro controls use SDL gamepad button indices. */
-                    u32 buttons = 0;
-                    if (d.buttons & PS5_BTN_L3)       buttons |= 1u << 7;
-                    if (d.buttons & PS5_BTN_R3)       buttons |= 1u << 8;
-                    if (d.buttons & PS5_BTN_TOUCHPAD) buttons |= 1u << 20;
-                    orbitals_gyro_pad(s, (u32)(s + 1), 0x054Cu, 0x0CE6u, buttons, zl, &m, 1, 1, 1);
+                    samples[s] = m;
+                    have_sample[s] = true;
                 }
             }
         }
@@ -495,12 +492,26 @@ void video_poll(void) {
     }
 
     /* L3+R3 toggles Orbitals HUD / Control Deck; swallow 1P input while Control Deck menu is open */
-    if (orbitals_hud_update_pad(raw_btns[0], staged_conn[0], raw_btns[1], staged_conn[1], now)) {
+    int consume_p1 = orbitals_hud_update_pad(raw_btns[0], staged_conn[0], raw_btns[1], staged_conn[1], now);
+    if (consume_p1) {
         memset(&staged[0], 0, sizeof staged[0]);
     }
 
     for (int s = 0; s < 2; ++s) {
         int connected = staged_conn[s];
+        bool allowed = s != 0 || !consume_p1;
+        const OrbPs5PadData *d = &g_slots[s].state;
+        /* On a missed menu read, keep the last button state and clear pending aim with zero samples. */
+        if (have_sample[s] || (!allowed && d->connected && g_slots[s].motion_on && orbitals_gyro_wanted())) {
+            u16 zl = (u16)((uint32_t)d->l2 * 128u);
+            /* The gyro controls use SDL gamepad button indices. */
+            u32 buttons = 0;
+            if (d->buttons & PS5_BTN_L3)       buttons |= 1u << 7;
+            if (d->buttons & PS5_BTN_R3)       buttons |= 1u << 8;
+            if (d->buttons & PS5_BTN_TOUCHPAD) buttons |= 1u << 20;
+            orbitals_gyro_pad(s, (u32)(s + 1), 0x054Cu, 0x0CE6u, buttons, zl,
+                              have_sample[s] ? &samples[s] : NULL, have_sample[s] ? 1 : 0, 1, allowed);
+        }
         *pads[s] = staged[s];
         __atomic_store_n(conns[s], connected, __ATOMIC_RELEASE);
         hid_rumble_update(s, connected ? (u32)(s + 1) : 0u, !g_quit);
