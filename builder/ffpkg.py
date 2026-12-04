@@ -10,7 +10,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
-from builder import PROJECT_ROOT, TITLE_ID
+from builder import PROJECT_ROOT, TITLE_ID, bundled_pipeline_seed
 
 DEFAULT_UFS2TOOL_DLL = PROJECT_ROOT / "tools" / "ufs2tool" / "UFS2Tool.dll"
 
@@ -117,13 +117,9 @@ def build_ffpkg(
             if pack.is_file():
                 _link_or_copy(pack, stage_dir / "Orbitals_nvn" / "cache" / "orbitals_shaders.pack")
 
-        for seed_cand in (
-            PROJECT_ROOT / "ps5" / "pipeline_seed.tsv",
-            PROJECT_ROOT / "third_party" / "upstream" / "tools" / "nxshader" / "pipeline_seeds" / "0f8ef52cf4eee37628f366a539d5d6ad.tsv",
-        ):
-            if seed_cand.is_file():
-                _link_or_copy(seed_cand, stage_dir / "Orbitals_nvn" / "pipeline_seed.tsv")
-                break
+        seed = bundled_pipeline_seed()
+        if seed is not None:
+            _link_or_copy(seed, stage_dir / "Orbitals_nvn" / "pipeline_seed.tsv")
 
         log(f"[ffpkg] Staged exefs ({n_ex} files) + romfs ({n_rm} files). Packing UFS2 image {out_path.name} ...")
         tmp_out = out_path.with_suffix(".ffpkg.tmp")
