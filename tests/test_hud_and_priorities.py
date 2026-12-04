@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from scripts.build_orbitals_ps5 import DEFAULT_UPSTREAM, stage_runtime_sources
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -53,7 +55,7 @@ def test_entry_sets_device_wb_and_256mb_staging() -> None:
     assert "u64 plat_ns(void){ return (u64)plat_now_ns(); }" in build_rt
 
 
-def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool() -> None:
+def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool(tmp_path) -> None:
     build_rt = (ROOT / "scripts" / "build_orbitals_ps5.py").read_text(encoding="utf-8")
     build_nvn = (ROOT / "scripts" / "build_nvn_ps5.py").read_text(encoding="utf-8")
     watchdog = (ROOT / "ps5" / "orbitals_watchdog_ps5.c").read_text(encoding="utf-8")
@@ -79,8 +81,14 @@ def test_smx_audio_no_zero_hole_and_nvn_o3_hot_cool() -> None:
     assert "scePthreadSetprio(pthread_self(), 635)" in build_rt
     assert "q->count < q->reserve ? 0.992 : 1.0" in build_rt
     # Lock-free RomFS pread + NOPEN 256
-    assert "#define NOPEN 256" in build_rt
-    assert "pread(fd,d,n,(off_t)(off-f->off))" in build_rt
+    staged = stage_runtime_sources(DEFAULT_UPSTREAM, tmp_path / "staged")
+    fs = (staged / "svc_fs.c").read_text(encoding="utf-8")
+    assert "#define NOPEN 256" in fs
+    start = fs.index("static int tr_bk2=", fs.index("RomFileHandle* handle=rom_acquire("))
+    read = fs[start:fs.index("rom_release(", start)]
+    assert read.index("pm_unlock(&g_romlock)") < read.index("romfs_read_exact(") < read.index("pm_lock(&g_romlock)")
+    header = (ROOT / "ps5/orbitals_romfs_read.h").read_text(encoding="utf-8")
+    assert "pread(fd, dst, chunk, (off_t)offset)" in header
     # Pre-primed PS5 audio ring with click-free decay
     aud_c = (ROOT / "ps5" / "orbitals_audio_ps5.c").read_text(encoding="utf-8")
     assert "ORB_AUDIO_PRIME_FRAMES = 512u" in aud_c
