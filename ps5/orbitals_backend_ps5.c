@@ -98,7 +98,7 @@ typedef struct OrbPadSlot {
     uint64_t motion_retry_ns;
     uint64_t rumble_end_ns;
     int rumble_active;
-    uint32_t captured_gyro_buttons;
+    uint32_t menu_buttons;
     OrbPs5PadData state;
 } OrbPadSlot;
 
@@ -110,6 +110,7 @@ static int32_t g_last_logged_uids[4] = {-1, -1, -1, -1};
 /* Golden Rule live input injection (/data/orbitals-ps5/cmd_input.txt), supports optional "P2:" prefix */
 typedef struct OrbInjState {
     uint32_t ps5_btns;
+    uint32_t previous_buttons, menu_buttons;
     int32_t lx, ly, rx, ry;
     uint64_t end_ns;
     uint64_t keepalive_ns;
@@ -301,6 +302,11 @@ static void poll_injected_input(uint64_t now) {
         slot = (p[1] == '2') ? 1 : 0;
         p += 3;
     }
+    /* A new command can arrive after the previous hold expired between polls. */
+    if (now >= g_inj[slot].end_ns) {
+        g_inj[slot].previous_buttons = 0;
+        g_inj[slot].menu_buttons = 0;
+    }
 
     char cmd[64] = {0};
     int a1 = 0, a2 = 0, hold_ms = 200;
@@ -428,7 +434,9 @@ void video_poll(void) {
     PadState staged[2];
     int staged_conn[2] = { 0, 0 };
     uint32_t raw_btns[2] = { 0, 0 };
-    uint32_t pressed[2] = { 0, 0 };
+    uint32_t physical_pressed[2] = { 0, 0 };
+    uint32_t injected_pressed[2] = { 0, 0 };
+    uint32_t injected_buttons[2] = { 0, 0 };
     PadMotion samples[2];
     bool have_sample[2] = {false, false};
 
@@ -471,17 +479,18 @@ void video_poll(void) {
 
         if (connected) {
             if (previous_connection != g_slots[s].state.connected_count) {
-                g_slots[s].captured_gyro_buttons = 0;
+                g_slots[s].menu_buttons = 0;
                 previous_buttons = 0;
             }
-            pressed[s] = raw_btns[s] & ~previous_buttons;
+            physical_pressed[s] = raw_btns[s] & ~previous_buttons;
         }
         /* Apply Golden Rule live test input injection & keepalive on Player 1 / Player 2 */
         if (now < g_inj[s].keepalive_ns) {
             connected = 1;
             if (now < g_inj[s].end_ns) {
-                raw_btns[s] |= g_inj[s].ps5_btns;
-                ps.buttons |= map_ps5_to_switch_buttons(g_inj[s].ps5_btns, 0, 0);
+                injected_buttons[s] = g_inj[s].ps5_btns;
+                injected_pressed[s] = injected_buttons[s] & ~g_inj[s].previous_buttons;
+                raw_btns[s] |= injected_buttons[s];
                 if (g_inj[s].lx || g_inj[s].ly) { ps.lx = g_inj[s].lx; ps.ly = g_inj[s].ly; }
                 if (g_inj[s].rx || g_inj[s].ry) { ps.rx = g_inj[s].rx; ps.ry = g_inj[s].ry; }
             }
@@ -503,7 +512,9 @@ void video_poll(void) {
     }
 
     /* L3+R3 toggles Orbitals HUD / Control Deck; swallow 1P input while Control Deck menu is open */
-    int consume_p1 = orbitals_hud_update_pad(raw_btns[0], staged_conn[0], raw_btns[1], staged_conn[1], now);
+    uint32_t p1_pressed = physical_pressed[0] | injected_pressed[0];
+    int consume_p1 = orbitals_hud_update_pad(raw_btns[0], p1_pressed, staged_conn[0],
+                                             raw_btns[1], staged_conn[1], now);
     if (consume_p1) {
         memset(&staged[0], 0, sizeof staged[0]);
     }
@@ -512,14 +523,26 @@ void video_poll(void) {
         int connected = staged_conn[s];
         bool allowed = s != 0 || !consume_p1;
         const OrbPs5PadData *d = &g_slots[s].state;
-        /* A press used by the deck stays out of the gyro controls until release. */
-        g_slots[s].captured_gyro_buttons &= d->buttons;
-        if (!allowed) g_slots[s].captured_gyro_buttons |= pressed[s];
+        /* A press used by the deck stays out of gameplay until release. */
+        g_slots[s].menu_buttons &= d->buttons;
+        if (!allowed) g_slots[s].menu_buttons |= physical_pressed[s];
+        if (g_slots[s].menu_buttons) {
+            staged[s].buttons &= ~map_ps5_to_switch_buttons(g_slots[s].menu_buttons, 0, 0);
+        }
+        /* Filter each source before combining them: a fresh physical press can
+           share a button with a captured injected press, or vice versa. */
+        OrbInjState *inj = &g_inj[s];
+        uint32_t injected = injected_buttons[s];
+        inj->menu_buttons &= injected;
+        if (!allowed) inj->menu_buttons |= injected_pressed[s];
+        inj->previous_buttons = injected;
+        if (allowed && injected)
+            staged[s].buttons |= map_ps5_to_switch_buttons(injected & ~inj->menu_buttons, 0, 0);
         /* On a missed menu read, keep the last button state and clear pending aim with zero samples. */
         if (have_sample[s] || (!allowed && d->connected && g_slots[s].motion_on && orbitals_gyro_wanted())) {
             u16 zl = (u16)((uint32_t)d->l2 * 128u);
             /* The gyro controls use SDL gamepad button indices. */
-            uint32_t gameplay = d->buttons & ~g_slots[s].captured_gyro_buttons;
+            uint32_t gameplay = d->buttons & ~g_slots[s].menu_buttons;
             u32 buttons = 0;
             if (gameplay & PS5_BTN_L3)       buttons |= 1u << 7;
             if (gameplay & PS5_BTN_R3)       buttons |= 1u << 8;
