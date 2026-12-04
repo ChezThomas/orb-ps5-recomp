@@ -58,13 +58,13 @@ int main(int argc, char **argv) {
 
 
 @pytest.mark.parametrize("gap,reads_per_shader", [(0, 1), (12, 2)])
-def test_read_packed_shader_and_reflection(tmp_path, pack_reader, gap, reads_per_shader):
+def test_read_packed_shader_and_reflection(tmp_path, pack_reader, compute_shader, gap, reads_per_shader):
     vk = tmp_path / "vk"
     vk.mkdir()
     (vk / "CHAIN").write_text("0123456789abcdef")
     key = "1234567890abcdef"
-    spv = struct.pack("<5I", 0x07230203, 0x00010000, 0, 1, 0)
-    reflection = b'{"stage":"vs"}'
+    spv = compute_shader()
+    reflection = b'{"stage":"cs"}'
     (vk / f"{key}.spv").write_bytes(spv)
     (vk / f"{key}.json").write_bytes(reflection)
     pack = tmp_path / "orbitals_shaders.pack"
