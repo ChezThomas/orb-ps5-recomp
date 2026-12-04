@@ -45,6 +45,7 @@ _Static_assert(offsetof(OrbPs5PadData, orientation) == 0x0C, "orientation");
 _Static_assert(offsetof(OrbPs5PadData, acceleration) == 0x1C, "acceleration");
 _Static_assert(offsetof(OrbPs5PadData, angular_velocity) == 0x28, "angular_velocity");
 _Static_assert(offsetof(OrbPs5PadData, connected) == 0x4C, "connected");
+_Static_assert(offsetof(OrbPs5PadData, connected_count) == 0x68, "connected_count");
 _Static_assert(sizeof(OrbPs5PadData) == 120, "ScePadData == 120");
 
 typedef struct OrbPs5PadVib { uint8_t large_motor, small_motor; } OrbPs5PadVib;
@@ -131,9 +132,26 @@ static void pad_slot_reset(int s) {
     g_slots[s].handle = -1;
 }
 
+static void pad_disconnect_gyro(int s) {
+    if (g_slots[s].state.connected) {
+        orbitals_gyro_pad(s, 0, 0, 0, 0, 0, NULL, 0, 0, 0);
+    }
+}
+
+static int pad_read_connected(int s, OrbPs5PadData *data) {
+    OrbPadSlot *slot = &g_slots[s];
+    if (scePadReadState(slot->handle, data) != 0) return 0;
+    if (!data->connected || data->connected_count != slot->state.connected_count) {
+        pad_disconnect_gyro(s);
+    }
+    slot->state = *data;
+    return data->connected;
+}
+
 static void pad_close_slot(int s) {
     if (s < 0 || s >= 2) return;
     if (g_slots[s].handle >= 0) {
+        pad_disconnect_gyro(s);
         OrbPs5PadVib z = {0, 0};
         (void)scePadSetVibration(g_slots[s].handle, &z);
         (void)scePadClose(g_slots[s].handle);
@@ -398,8 +416,7 @@ void video_poll(void) {
         if (g_slots[s].handle >= 0) {
             OrbPs5PadData d;
             memset(&d, 0, sizeof d);
-            if (scePadReadState(g_slots[s].handle, &d) == 0 && d.connected) {
-                g_slots[s].state = d;
+            if (pad_read_connected(s, &d)) {
                 connected = 1;
                 raw_btns[s] |= d.buttons;
                 ps.buttons = map_ps5_to_switch_buttons(d.buttons, d.l2, d.r2);
