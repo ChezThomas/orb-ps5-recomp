@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -31,3 +35,36 @@ def test_build_nvn_tracks_compat_headers_mtime() -> None:
     spec.loader.exec_module(mod)
     assert hasattr(mod, "compat_headers_mtime")
     assert mod.compat_headers_mtime() > 0.0
+
+
+def test_framegen_scene_cut_precedes_motion_search_and_warp() -> None:
+    shaders = ROOT / "ps5" / "shaders"
+    flow = (shaders / "fg_flow.comp").read_text().split("void main()", 1)[1]
+    warp = (shaders / "fg_warp.comp").read_text().split("void main()", 1)[1]
+    for shader, first_motion_read in ((flow, "block_sad("), (warp, "texture(u_flow_tex")):
+        bypass = shader.index("if (is_scene_cut())")
+        assert bypass < shader.index("return;", bypass) < shader.index(first_motion_read)
+
+
+def test_cutoff_changes_rebuild_both_shaders(tmp_path, monkeypatch) -> None:
+    from scripts import build_nvn_ps5 as build
+
+    if not (shutil.which("glslang") or shutil.which("glslangValidator")):
+        pytest.skip("glslang is required to compile FrameGen shaders")
+    ps5 = tmp_path / "ps5"
+    shaders = shutil.copytree(ROOT / "ps5" / "shaders", ps5 / "shaders")
+    monkeypatch.setattr(build, "PS5_DIR", ps5)
+    nvn = tmp_path / "nvn"
+    (nvn / "vk" / "shaders").mkdir(parents=True)
+    out = tmp_path / "generated"
+    out.mkdir()
+    build.build_builtin_shaders(nvn, out)
+
+    headers = [out / "fg_flow_comp.h", out / "fg_warp_comp.h"]
+    before = [header.read_bytes() for header in headers]
+    cutoff = shaders / "fg_scene_cut.glsl"
+    cutoff.write_text(cutoff.read_text().replace("> pc.cut_thresh", ">= pc.cut_thresh"))
+    newer = max(header.stat().st_mtime for header in headers) + 1
+    os.utime(cutoff, (newer, newer))
+    build.build_builtin_shaders(nvn, out)
+    assert all(header.read_bytes() != old for header, old in zip(headers, before))

@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 /*
  * orbitals-ps5-recomp — Native PS5 Vulkan FrameGen Pass 2:
  * Coarse-to-fine 5x5 SAD optical flow at 480x270 with zero-motion bias,
@@ -21,6 +22,8 @@ layout(push_constant) uniform PC {
     float cut_thresh;
     float pad0;
 } pc;
+
+#include "fg_scene_cut.glsl"
 
 float block_sad(ivec2 p, ivec2 d, int min_x, int max_x, int max_y, vec2 inv_sz) {
     float s = 0.0;
@@ -48,6 +51,9 @@ void main() {
         imageStore(u_flow_out, gid, vec4(0.0));
         return;
     }
+
+    // The warp pass presents the current frame directly on a cut.
+    if (is_scene_cut()) return;
 
     vec2 inv_sz = 1.0 / vec2(float(w), float(h));
     int half_w = w / 2;
