@@ -59,7 +59,15 @@ def write_icon0(sce_sys: Path, cover: Path | None, logo: Path | None) -> Path:
     return dst
 
 
-def write_orbitals_ini(out_path: Path, *, resolution: str = "1080", ue_fps: int = 30) -> Path:
+def write_orbitals_ini(
+    out_path: Path,
+    *,
+    resolution: str = "1080",
+    ue_fps: int = 30,
+    framegen: bool = True,
+    accept_bottom: bool = True,
+    game_language: int | None = None,
+) -> Path:
     res_int = int(resolution) if str(resolution).isdigit() else 1080
     disp_res = res_int if res_int in (1440, 2160) else 0
     scene_res = 1080 if res_int >= 1080 else res_int
@@ -69,17 +77,19 @@ def write_orbitals_ini(out_path: Path, *, resolution: str = "1080", ue_fps: int 
         f"display_resolution={disp_res}\n"
         "renderer=vulkan\n"
         "button_layout=playstation\n"
-        "button_accept_bottom=1\n"
+        f"button_accept_bottom={int(accept_bottom)}\n"
         f"ue_fps={ue_fps}\n"
         "fps_limit=1\n"
         f"scene_resolution={scene_res}\n"
-        "ps5_framegen=1\n"
+        f"ps5_framegen={int(framegen)}\n"
         "lsfg=0\n"
         "audio_slowdown=0\n"
         "resolution=1\n"
         "game_dynamic_resolution=0\n"
         "log=0\n"
     )
+    if game_language is not None:
+        text += f"language={game_language}\n"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(text, encoding="utf-8")
     return out_path
@@ -93,6 +103,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--logo", type=Path, default=None, help="Optional user-supplied logo PNG (local only, never committed)")
     ap.add_argument("--resolution", default="1080", choices=("720", "1080", "1440", "2160"))
     ap.add_argument("--ue-fps", type=int, default=30)
+    ap.add_argument("--framegen", type=int, choices=(0, 1), default=1)
+    ap.add_argument("--accept-bottom", type=int, choices=(0, 1), default=1)
+    ap.add_argument("--game-language", type=int)
     args = ap.parse_args(argv)
 
     sce_sys = args.out_dir / "sce_sys"
@@ -113,7 +126,14 @@ def main(argv: list[str] | None = None) -> int:
     for stale in ("pic0.png", "pic1.png"):
         (sce_sys / stale).unlink(missing_ok=True)
 
-    ini_path = write_orbitals_ini(args.out_dir / "Orbitals.ini", resolution=args.resolution, ue_fps=args.ue_fps)
+    ini_path = write_orbitals_ini(
+        args.out_dir / "Orbitals.ini",
+        resolution=args.resolution,
+        ue_fps=args.ue_fps,
+        framegen=bool(args.framegen),
+        accept_bottom=bool(args.accept_bottom),
+        game_language=args.game_language,
+    )
     print(f"[ok] PS5 assets prepared in {args.out_dir} (ini={ini_path.name})")
     return 0
 

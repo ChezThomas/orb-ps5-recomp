@@ -1088,7 +1088,7 @@ def _build_qt_classes() -> Any:
             self.lbl_game_lang.setObjectName("FieldLabel")
             self.lang_game_combo = QComboBox()
             for label, code in (
-                ("Español (es-419)", "5"),
+                ("Español (es-419)", "14"),
                 ("English (US)", "1"),
                 ("日本語", "0"),
                 ("Français", "2"),
@@ -1682,6 +1682,9 @@ def _build_qt_classes() -> Any:
             if not game_txt:
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_game"])
                 return
+            framegen = self.fg_combo.currentData() == "1"
+            accept_bottom = self.layout_combo.currentData() == "playstation"
+            game_language = int(self.lang_game_combo.currentData())
             cover_txt = self.cover_edit.text().strip()
             logo_txt = self.logo_edit.text().strip()
             if not (cover_txt and Path(cover_txt).is_file() and logo_txt and Path(logo_txt).is_file()):
@@ -1712,6 +1715,9 @@ def _build_qt_classes() -> Any:
                     logo_image=Path(logo_txt) if logo_txt and Path(logo_txt).is_file() else None,
                     resolution=str(self.res_combo.currentData()),
                     ue_fps=30,
+                    framegen=framegen,
+                    accept_bottom=accept_bottom,
+                    game_language=game_language,
                     progress_cb=lambda pct, msg: w.emit_progress(int(pct * scale), msg),
                 )
                 if deploy_after:
