@@ -96,6 +96,7 @@ typedef struct OrbPadSlot {
     int motion_on;
     uint64_t rumble_end_ns;
     int rumble_active;
+    uint32_t captured_gyro_buttons;
     OrbPs5PadData state;
 } OrbPadSlot;
 
@@ -389,10 +390,13 @@ void video_poll(void) {
     PadState staged[2];
     int staged_conn[2] = { 0, 0 };
     uint32_t raw_btns[2] = { 0, 0 };
+    uint32_t pressed[2] = { 0, 0 };
     PadMotion samples[2];
     bool have_sample[2] = {false, false};
 
     for (int s = 0; s < 2; ++s) {
+        uint32_t previous_buttons = g_slots[s].state.buttons;
+        uint8_t previous_connection = g_slots[s].state.connected_count;
         PadState ps;
         memset(&ps, 0, sizeof ps);
         int connected = 0;
@@ -431,6 +435,13 @@ void video_poll(void) {
             }
         }
 
+        if (connected) {
+            if (previous_connection != g_slots[s].state.connected_count) {
+                g_slots[s].captured_gyro_buttons = 0;
+                previous_buttons = 0;
+            }
+            pressed[s] = raw_btns[s] & ~previous_buttons;
+        }
         /* Apply Golden Rule live test input injection & keepalive on Player 1 / Player 2 */
         if (now < g_inj[s].keepalive_ns) {
             connected = 1;
@@ -467,14 +478,18 @@ void video_poll(void) {
         int connected = staged_conn[s];
         bool allowed = s != 0 || !consume_p1;
         const OrbPs5PadData *d = &g_slots[s].state;
+        /* A press used by the deck stays out of the gyro controls until release. */
+        g_slots[s].captured_gyro_buttons &= d->buttons;
+        if (!allowed) g_slots[s].captured_gyro_buttons |= pressed[s];
         /* On a missed menu read, keep the last button state and clear pending aim with zero samples. */
         if (have_sample[s] || (!allowed && d->connected && g_slots[s].motion_on && orbitals_gyro_wanted())) {
             u16 zl = (u16)((uint32_t)d->l2 * 128u);
             /* The gyro controls use SDL gamepad button indices. */
+            uint32_t gameplay = d->buttons & ~g_slots[s].captured_gyro_buttons;
             u32 buttons = 0;
-            if (d->buttons & PS5_BTN_L3)       buttons |= 1u << 7;
-            if (d->buttons & PS5_BTN_R3)       buttons |= 1u << 8;
-            if (d->buttons & PS5_BTN_TOUCHPAD) buttons |= 1u << 20;
+            if (gameplay & PS5_BTN_L3)       buttons |= 1u << 7;
+            if (gameplay & PS5_BTN_R3)       buttons |= 1u << 8;
+            if (gameplay & PS5_BTN_TOUCHPAD) buttons |= 1u << 20;
             orbitals_gyro_pad(s, (u32)(s + 1), 0x054Cu, 0x0CE6u, buttons, zl,
                               have_sample[s] ? &samples[s] : NULL, have_sample[s] ? 1 : 0, 1, allowed);
         }
