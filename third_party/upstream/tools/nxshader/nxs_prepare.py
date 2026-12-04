@@ -28,7 +28,7 @@ Nothing in ROMFS is written. WORK holds decoded game data: it stays on this PC (
 import argparse, hashlib, json, os, shutil, subprocess, sys, threading, time
 NO_WINDOW = 0x08000000 if os.name == 'nt' else 0   # CREATE_NO_WINDOW: a tool started from the launcher (no console) opens no window
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.environ.get('ORBITALS_SHADER_TOOL_DIR') or os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import nxs_cache as C
 import nxshader as N
@@ -78,20 +78,35 @@ def containers(romfs):
     return out
 
 
+def extraction_jobs(romfs):
+    if os.path.isfile(romfs):
+        # Keep the image reader in the builder and use the selected upstream shader tools.
+        project = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
+        if project not in sys.path:
+            sys.path.insert(0, project)
+        from builder.romfs_shaders import image_extractions
+        from nxs_iostore import MAX_TOTAL, write_chunks
+        yield from image_extractions(romfs, write_chunks, MAX_TOTAL)
+    else:
+        for name, toc, ucas in containers(romfs):
+            def extract(out, name=name, toc=toc, ucas=ucas):
+                return run_tool([os.path.join(HERE, 'nxs_iostore.py'), 'extract', toc, ucas, out], f'extracting {name}')[-1]
+            yield name, stamp_of(toc, ucas, extra='extract 1'), extract
+
+
 def extract_and_decode(romfs, work, decoder):
     """steps 1 and 2: the folders of NVN2 pairs, one per container with shader code"""
     dec_sha = file_sha(decoder)
     pair_dirs = []
-    for name, toc, ucas in containers(romfs):
+    for name, st, extract in extraction_jobs(romfs):
         ex = os.path.join(work, 'extract', name)
-        st = stamp_of(toc, ucas, extra='extract 1')
         if kept(ex, st):
             emit('extract', container=name, status='kept')
         else:
             shutil.rmtree(ex, ignore_errors=True); os.makedirs(os.path.dirname(ex), exist_ok=True)
-            res = run_tool([os.path.join(HERE, 'nxs_iostore.py'), 'extract', toc, ucas, ex], f'extracting {name}')
+            res = extract(ex)
             open(ex + '.stamp', 'w').write(st)
-            emit('extract', container=name, status='done', shader_code=res[-1].get('shader_code', 0))
+            emit('extract', container=name, status='done', shader_code=res.get('shader_code', 0))
         report = json.load(open(os.path.join(ex, 'report.json'))) if os.path.exists(os.path.join(ex, 'report.json')) else {}
         if not report.get('shader_code') or not report.get('shader_code_library'):
             continue   # no shader code in this container (e.g. global.utoc)
