@@ -10,17 +10,18 @@
 
 ## Performance on PS5
 
-- **Native 1080p · Locked `30.00 FPS` (`60.0 FG2X` with 2× optical-flow Frame Generation)** in 1P, cutscenes, and 2P split-screen (`p50 = 33.33 ms`, GPU `~8.5–9.5 ms/frame`).
-- **`-Os` Zen 2 I-Cache + `28,175` AOT Hints (`ps5/Orbitals.hints`):** eliminates instruction-cache stalls and interpreter fallbacks on the main Unreal Engine 5 thread.
+- **Native 1080p & 1440p · Locked `30.00 FPS` (`60.0 FG2X` with 2× optical-flow Frame Generation)** in 1P, cutscenes, and 2P split-screen — verified over a **16-minute continuous 1440p 2-zone session** (`29.83 FPS` native / `59.7 FG2X` avg, GPU `8.60 ms/frame` avg, audio **`100.0%` real-time avg / `96.6%` min**, `3.6 GiB` DMEM free, `0` crashes).
+- **Automatic Local AOT Discovery (`PACIASP`/`BTI`/Gaps) + Address-Range PGO (`-O3 -mavx2` + Inline Hardware FMA3/SIMD):** automatically discovers ~36k uncovered AArch64 functions (`~398k` total, `4.30M` entry points) from your local executable, eliminates ~93.6% of interpreter calls, and auto-vectorizes the top >82% hot UE5 + Wwise DSP ranges (`vaddps`/`vsubps`/`vmulps`/`vfmadd`).
+- **Low-Latency PS5 Audio (`~55 ms` chained, `512`-frame prime, `20 ms` cap, prio `600`) + Fair-Share Wwise Workers (`prio 45 → 695`):** keeps lip-sync tight and prevents PS5 preemptive scheduler starvation during heavy 2-zone co-op audio mixing.
 - **Lock-free seqlock `mem_query()`:** eliminates `libkernel` mutex contention in 2P split-screen.
-- **Zero-Copy UMA + GPU Writeback Diff + `23,134` Pre-Translated Offline Shaders + `1,525`-Pipeline Background Pre-Warming Seed (`ps5/pipeline_seed.tsv`):** pre-builds graphics & compute pipelines on 2 background threads at boot for zero first-run shader/pipeline stutter.
+- **Zero-Copy UMA + GPU Writeback Diff + `btex_view` (Upstream `#31` Deep Matter Caves laser fix) + `23,134` Pre-Translated Offline Shaders + `1,656`-Pipeline Background Pre-Warming Seed (`ps5/pipeline_seed.tsv`):** pre-warms pipelines in `40.9 ms` from disk cache for near-zero shader/pipeline stutter.
 
-### Why Locked `30 FPS` + 2× Frame Generation (`60 FG2X`) Is the Default
+### Why Locked `30 FPS` + 2× Frame Generation (`60 FG2X`) Is Enforced
 
 - *Orbitals* is an Unreal Engine 5 title designed around a 30 FPS simulation rate on Switch 2.
-- Unlocking the UE5 simulation to `ue_fps=60` without Frame Generation pushes PS5's Zen 2 CPU past its single-thread budget during heavy gameplay and 2P split-screen (~50 FPS in cutscenes, ~20–35 FPS in gameplay), which can starve the Wwise audio thread and trigger audio underruns.
-- Keeping the simulation locked at **`ue_fps=30`** with native Vulkan **2× Optical-Flow Frame Generation (`ps5_framegen=1`)** leaves generous CPU headroom — delivering a rock-solid **`30.00 FPS` game rate / `60.0 FPS` HDMI output** with clean, stutter-free audio in both 1P and 2P split-screen.
-- You can still switch to **`60 FPS`** or experimental **`1440p`** / **`4K (2160p)`** anytime from the in-game **`L3 + R3` Control Deck** — changes auto-save to `/data/orbitals-ps5/Orbitals.ini`, and `1440P EXP (RESTART)` / `4K EXP (RESTART)` / `ue_fps` take effect on restart (reflected immediately as a live resolution badge in the FPS HUD, with `*` while a restart is pending).
+- Unlocking the UE5 simulation to `ue_fps=60` without Frame Generation pushes PS5's Zen 2 CPU past its single-thread budget during heavy gameplay and 2P split-screen, starving Wwise audio and dropping frames.
+- Keeping the simulation locked at **`ue_fps=30`** (`TARGET FPS (LOCKED)` in Control Deck) with native Vulkan **2× Optical-Flow Frame Generation (`ps5_framegen=1`)** delivers a smooth **`60.0 FG2X` HDMI output** with clean audio in both **1080p** and **1440p** (and experimental **`4K / 2160p`** at ~42–52 FG2X in heavy scenes).
+- Resolution changes auto-save to `/data/orbitals-ps5/Orbitals.ini`; `540P–1080P` apply live, while **`1440P EXP (RESTART)`** / **`4K EXP (RESTART)`** take effect on restart (reflected immediately in both the **MINI** and **COMPACT** HUDs, with `*` while a restart is pending).
 
 ---
 
@@ -28,15 +29,15 @@
 
 | Subsystem | PS5 Implementation |
 |---|---|
-| **All-in-One `.ffpkg` (ShadowMountPlus)** | Packs the entire read-only title into a single FreeBSD UFS2 image (`PPSA99201.ffpkg`) using bundled **`tools/ufs2tool/UFS2Tool.dll`** (BSD-2-Clause). Mounted read-only at `/app0` (`eboot.bin`, `sce_module/`, `sce_sys/`, `exefs/`, `romfs/`, `ent_table.bin`, `orbitals_shaders.pack`, and default `Orbitals.ini`), while `/data/orbitals-ps5/` keeps `saves/`, `radv-shader-cache/`, `logs/`, and `Orbitals.ini` writable. **100% backward-compatible with loose-folder installs.** |
-| **In-Game `L3 + R3` Control Deck HUD** | 100% English ASCII telemetry & settings overlay on PS5 (`L3 + R3`): live **FPS / FG2X + Active Resolution badge** (`540P–1080P`, `1440P`, `4K`, or `1440P*`/`4K*` when pending restart), **FrameGen 2×** (live), **Resolution** (`AUTO / 540P / 720P / 900P / 1080P` live; **`1440P EXP (RESTART)` / `4K EXP (RESTART)`** experimental), **Upscaler** (`Standard / Sharp CAS / FSR1 EASU`), **Sharpness**, **Target FPS** (`30 / 60`), and automatic save to `/data/orbitals-ps5/Orbitals.ini` on every change and on close. |
+| **All-in-One `.ffpkg` (ShadowMountPlus)** | Packs the entire read-only title into a single FreeBSD UFS2 image (`PPSA99201.ffpkg`) using bundled **`tools/ufs2tool/UFS2Tool.dll`** (BSD-2-Clause, `newfs -b 65536 -f 65536` + mandatory `fsck_ufs -nf` verification). Mounted read-only at `/app0` (`eboot.bin`, `sce_module/`, `sce_sys/`, `exefs/`, `romfs/`, `ent_table.bin`, `orbitals_shaders.pack`, `pipeline_seed.tsv`, and default `Orbitals.ini`), while `/data/orbitals-ps5/` keeps `saves/`, `radv-shader-cache/`, `logs/`, and `Orbitals.ini` writable. **100% backward-compatible with loose-folder installs.** |
+| **In-Game `L3 + R3` 3-Mode HUD** | 100% English ASCII overlay cycling `OFF` → **`MINI`** (ultra-compact 1-line pill: `★ 60.0 FG2X \| AUD OK \| 1440P`) → **`COMPACT`** (frametime graph + DMEM/FMEM + live resolution badge) → **`CONTROL DECK`** (`FrameGen 2×` live, `Resolution` `AUTO/540P–1080P` live + `1440P/4K EXP (RESTART)`, `Upscaler` `Standard/Sharp CAS/FSR1 EASU`, `Sharpness`, `Target FPS (LOCKED)` at `30 FPS (60 FG2X)`), auto-saving to `/data/orbitals-ps5/Orbitals.ini`. |
 | **Desktop Builder GUI & AppImage** | PyQt6 **PS5 Orb Builder** with a *Retro-Anime Cosmic HUD* theme, live stage progress bar, strict full-UI locking during build/deploy, and portable Linux **`PS5OrbitalsBuilder-v0.1.0-linux-x64.AppImage`** (~4.2 MiB, downloadable from **Releases**). Bilingual **EN / ES** UI, startup PS5 FTP connection modal with **automatic storage detection** (Internal `/data`, M.2 NVMe `/mnt/ext1`, USB `/mnt/usb0`), live PS5 layout preview, and **save-safe** FTP deployment. |
-| **100% Self-Contained & Offline** | Bundles the minimal SwitchRecomp subset (`third_party/upstream/`), `.nup` extractor (`launcher/nup.py`), offline shader translator (`tools/nxshader/`), SHA-256 verified Kraken decoder (`kraken.cpp`), UFS2 packager (`tools/ufs2tool/`), and `1,525`-pipeline seed (`ps5/pipeline_seed.tsv`) inside both the repo and the AppImage. **Only external dependency: `third_party/ps5-sdk`.** |
+| **100% Self-Contained & Offline** | Bundles the minimal SwitchRecomp subset (`third_party/upstream/`), `.nup` extractor (`launcher/nup.py`), offline shader translator (`tools/nxshader/`), SHA-256 verified Kraken decoder (`kraken.cpp`), UFS2 packager (`tools/ufs2tool/`), and `1,656`-pipeline seed (`ps5/pipeline_seed.tsv`) inside both the repo and the AppImage. **Only external dependency: `third_party/ps5-sdk`.** |
 | **Decrypted Input Only** | Accepts decrypted **`.nup`**, **`.nsp`**, or extracted `exefs/` + `romfs/` folders directly (no `.xci` or `prod.keys` required). |
 | **Auto-Sized 4K PS5 Artwork** | Automatically generates `icon0.png` (512×512), `pic0.dds` & `pic1.dds` (3840×2160 `DX10 BC7_UNORM`), and `param.json` (`PPSA99201`) from your Cover image (local file or URL) and transparent PNG Logo (both required in the Builder GUI). |
-| **Static Recompiled Binary** | Fully static link without `dlopen` (`swr_module_static`), `CODE_BASE = 0x40000000` (`1 GiB`), and offloaded `ent_table.bin` (`30 MiB`, 3.93M entries) keeping `eboot.bin` lean (`-85.7 MiB`). |
-| **PS5 Virtual Memory & Graphics** | `sceKernelReserveVirtualRange` + 64 KiB DMEM demand-commit with native 16 KiB pages (`ps5/orbitals_vm_ps5.c`). Static NVN2 → Vulkan 1.3 (`libnvn_ps5.a`) linked against `libvulkan_radeon.ps5.a` (`RADV NAVI21`) + `VK_KHR_display` (`1080p` / `1440p` / `4K`). |
-| **Controllers, Audio & Per-User Saves** | DualSense 1P/2P (`libScePad`), SixAxis gyro, dual-motor rumble, native PlayStation button prompts (`button_layout=playstation`). Lock-free 48 kHz stereo `libSceAudioOut` (`ps5/orbitals_audio_ps5.c`). Automatic per-user PS5 save isolation (`sceUserServiceGetInitialUser` → `/data/orbitals-ps5/saves/u_<uid>/`). |
+| **Static Recompiled Binary** | Fully static link without `dlopen` (`swr_module_static`), `CODE_BASE = 0x40000000` (`1 GiB`), AOT auto-discovery + address-range PGO (`-O3 -mavx2` inline FMA3/SIMD), and offloaded `ent_table.bin` (`32.8 MiB`, 4.30M entries) keeping `eboot.bin` lean (`-85.7 MiB`). |
+| **PS5 Virtual Memory & Graphics** | `sceKernelReserveVirtualRange` + 64 KiB DMEM demand-commit with native 16 KiB pages (`ps5/orbitals_vm_ps5.c`). Static NVN2 → Vulkan 1.3 (`libnvn_ps5.a`) with `btex_view` (Niagara ribbon / Deep Matter Caves `#31` fix) linked against `libvulkan_radeon.ps5.a` (`RADV NAVI21`) + `VK_KHR_display` (`1080p` / `1440p` / `4K`). |
+| **Controllers, Audio & Per-User Saves** | DualSense 1P/2P (`libScePad`), SixAxis gyro, dual-motor rumble, native PlayStation button prompts (`button_layout=playstation`). Low-latency lock-free 48 kHz stereo `libSceAudioOut` (`ps5/orbitals_audio_ps5.c`). Automatic per-user PS5 save isolation (`sceUserServiceGetInitialUser` → `/data/orbitals-ps5/saves/u_<uid>/`). |
 
 ---
 
@@ -46,16 +47,16 @@
 
 ```text
 <storage>/homebrew/PPSA99201.ffpkg      (UFS2 image mounted read-only at /app0)
-  ├── eboot.bin                         (Signed FSELF -Os + 28,175 AOT hints)
+  ├── eboot.bin                         (Signed FSELF -Os + AOT auto-discovery + address-range PGO)
   ├── sce_module/libc.prx
   ├── sce_sys/                          (param.json, icon0.png, pic0.dds, pic1.dds)
   ├── Orbitals.ini                      (default 1080p + 60 FG2X seed)
   ├── Orbitals_data/
-  │   ├── ent_table.bin                 (3.93M entry-point table in DMEM)
+  │   ├── ent_table.bin                 (4.30M entry-point table in DMEM)
   │   ├── exefs/                        (decrypted game binaries)
   │   └── romfs/                        (game assets ~9.6 GiB)
   └── Orbitals_nvn/
-      ├── pipeline_seed.tsv             (1,525 pre-warmed Vulkan pipelines)
+      ├── pipeline_seed.tsv             (1,656 pre-warmed Vulkan pipelines)
       └── cache/
           └── orbitals_shaders.pack     (23,134 pre-translated shaders)
 
@@ -111,7 +112,7 @@ python3 scripts/make_appimage.py
 1. **Connect to PS5:** Start `ftpsrv` on your PS5, enter its local IP + port (`2121`), and select your target drive (`/data`, `/mnt/ext1` M.2 NVMe, or `/mnt/usb0`).
 2. **Tab `△ 1. Build & Shaders`:** Select your decrypted `.nup` / `.nsp` / game folder and keep **Pre-translate all 23,134 shaders** and **Package as All-in-One UFS2 `.ffpkg` for ShadowMountPlus** checked.
 3. **Tab `□ 2. PS5 Layout & Art`:** Pick both your Cover image (local file or URL) and transparent PNG Logo (both required before building).
-4. **Click `⚡ Build & Deploy to PS5`:** Extracts the game, recompiles (`-Os` + 28,175 AOT hints), links and signs `eboot.bin`, generates 4K BC7 artwork, pre-translates all 23,134 shaders offline, packs `PPSA99201.ffpkg`, and uploads it via FTP to `<storage>/homebrew/PPSA99201.ffpkg`.
+4. **Click `⚡ Build & Deploy to PS5`:** Extracts the game, recompiles (`-Os` + AOT auto-discovery + address-range PGO), links and signs `eboot.bin`, generates 4K BC7 artwork, pre-translates all 23,134 shaders offline, packs `PPSA99201.ffpkg` (with 1,656 pre-warmed pipelines), and uploads it via FTP to `<storage>/homebrew/PPSA99201.ffpkg`.
 5. **On PS5:** Mount `PPSA99201.ffpkg` with **ShadowMountPlus** and launch.
 
 ---
