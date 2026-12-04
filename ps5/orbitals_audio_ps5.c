@@ -129,12 +129,21 @@ int orbitals_audio_ps5_open(void) {
         return 0;
     }
     pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, ORBITALS_PS5_MIN_STACK_B);
-    if (pthread_create(&g_thread, &attr, audio_drain_thread, NULL) == 0) {
-        g_has_thread = 1;
+    int err = pthread_attr_init(&attr);
+    if (err == 0) {
+        err = pthread_attr_setstacksize(&attr, ORBITALS_PS5_MIN_STACK_B);
+        if (err == 0) err = pthread_create(&g_thread, &attr, audio_drain_thread, NULL);
+        pthread_attr_destroy(&attr);
     }
-    pthread_attr_destroy(&attr);
+    if (err != 0) {
+        char buf[96];
+        snprintf(buf, sizeof buf, "[orbitals-ps5] could not start audio drain thread: %d\n", err);
+        orbitals_ps5_klog(buf);
+        (void)sceAudioOutClose(g_handle);
+        g_handle = -1;
+        return 0;
+    }
+    g_has_thread = 1;
     orbitals_ps5_klog("[orbitals-ps5] libSceAudioOut 48 kHz stereo S16 (240<->256 ring) ready\n");
     return 1;
 }
