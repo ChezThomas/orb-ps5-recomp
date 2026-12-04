@@ -137,6 +137,69 @@ def test_gui_apply_artwork_reports_unusable_output(tmp_path: Path, monkeypatch: 
         app.processEvents()
 
 
+@pytest.mark.parametrize("pack", [False, True])
+def test_build_reads_settings_on_the_gui_thread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pack: bool) -> None:
+    from threading import get_ident
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    from builder import gui
+
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    window = gui.PS5OrbitalsBuilderWindow(lang="en", auto_connect_modal=False)
+    build = Mock(return_value=tmp_path)
+    send_package, send_title = Mock(), Mock()
+    monkeypatch.setattr(gui, "run_full_build", build)
+    monkeypatch.setattr(gui, "deploy_ffpkg", send_package)
+    monkeypatch.setattr(gui, "deploy_full_title", send_title)
+    gui_thread = get_ident()
+    off_thread = []
+
+    def watch(widget, method):
+        value = getattr(widget, method)()
+
+        def read():
+            if get_ident() != gui_thread:
+                off_thread.append(method)
+            return value
+
+        monkeypatch.setattr(widget, method, read)
+
+    try:
+        artwork = tmp_path / "cover.png"
+        artwork.touch()
+        window.game_edit.setText(str(tmp_path))
+        window.cover_edit.setText(str(artwork))
+        window.logo_edit.setText(str(artwork))
+        window.chk_ffpkg.setChecked(pack)
+        window.chk_pretranslate.setChecked(False)
+        window.res_combo.setCurrentIndex(window.res_combo.findData("1440"))
+        window.ip_edit.setText(" 192.0.2.1 ")
+        window.port_spin.setValue(3456)
+        watch(window.chk_ffpkg, "isChecked")
+        watch(window.chk_pretranslate, "isChecked")
+        watch(window.res_combo, "currentData")
+        watch(window.ip_edit, "text")
+        watch(window.port_spin, "value")
+
+        window.btn_build_deploy.click()
+        assert window._worker.wait(3000)
+        app.processEvents()
+
+        assert off_thread == []
+        build.assert_called_once()
+        assert build.call_args.kwargs["build_shaders"] is False
+        assert build.call_args.kwargs["pack_ffpkg"] is pack
+        assert build.call_args.kwargs["resolution"] == "1440"
+        sent, unused = (send_package, send_title) if pack else (send_title, send_package)
+        unused.assert_not_called()
+        sent.assert_called_once()
+        assert sent.call_args.args[:2] == ("192.0.2.1", 3456)
+        assert sent.call_args.kwargs["storage_root"] == window._active_storage.root
+    finally:
+        window.close()
+
 def test_build_and_dry_deploy_ffpkg_shadowmountplus(tmp_path: Path) -> None:
     import shutil
     import subprocess
