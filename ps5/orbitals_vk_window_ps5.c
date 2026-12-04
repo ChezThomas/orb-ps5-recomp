@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "vk_window.h"
+#include "orbitals_hud_ps5.h"
 #include "orbitals_plat_ps5.h"
 
 #include <stdint.h>
@@ -169,6 +170,7 @@ int vkw_create_surface(VkInstance inst, VkSurfaceKHR *out) {
     g_h = (int)extent.height;
     g_hz = (int)((rate_mhz + 500u) / 1000u);
     if (g_hz <= 0) g_hz = 60;
+    orbitals_hud_set_display_refresh(g_hz);
     g_serial++;
     char buf[160];
     snprintf(buf, sizeof buf, "[orbitals-ps5] VK_KHR_display surface ready: %dx%d @ %d Hz\n", g_w, g_h, g_hz);

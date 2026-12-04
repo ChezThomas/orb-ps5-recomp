@@ -22,6 +22,7 @@ from builder.ffpkg import build_ffpkg
 from builder.ftp_deploy import (
     DEFAULT_SHADER_CACHE_DIR,
     DEFAULT_TITLE_DIR,
+    DeployResult,
     deploy_ffpkg,
     deploy_full_title,
 )
@@ -30,16 +31,15 @@ from builder.game_source import resolve_game_source
 UPSTREAM_ROOT = PROJECT_ROOT / "third_party" / "upstream"
 SDK_DIR = PROJECT_ROOT / "third_party" / "ps5-sdk"
 CAPS_PATH = PROJECT_ROOT / "docs" / "ps5_vk_caps.json"
-RUNTIME_ARCHIVE = PROJECT_ROOT / "build" / "runtime_ps5" / "liborbitals_rt_ps5.a"
-NVN_ARCHIVE = PROJECT_ROOT / "build" / "nvn_ps5" / "libnvn_ps5.a"
-CODE_ARCHIVE = PROJECT_ROOT / "build" / "game_obj_ps5" / "liborbitals_code_ps5.a"
-SHADER_PACK = PROJECT_ROOT / "build" / "shader_cache" / "orbitals_shaders.pack"
-VULKAN_EBOOT = PROJECT_ROOT / "out" / TITLE_ID / "eboot.bin"
 
 
 def is_appimage_mode() -> bool:
     """Return True when running inside the PS5OrbitalsBuilder AppImage."""
     return bool(os.environ.get("ORBITALS_APPIMAGE_ROOT", "").strip())
+
+
+def _build_work_root(title_dir: Path) -> Path:
+    return title_dir.parent / "_work" if is_appimage_mode() else PROJECT_ROOT / "build"
 
 
 def default_title_dir() -> Path:
@@ -136,8 +136,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "nvn": "Static NVN Vulkan backend (libnvn_ps5.a)",
         "code": "Recompiled guest code (liborbitals_code_ps5.a)",
         "shaders": "Indexed shader pack (orbitals_shaders.pack)",
-        "eboot": f"Signed FSELF (out/{TITLE_ID}/eboot.bin)",
-        "dotnet": ".NET SDK (offline shader pre-translation)",
+        "eboot": "Signed FSELF (eboot.bin)",
+        "dotnet": "dotnet executable on PATH (runtime version unchecked)",
         "pyqt6": "PyQt6 (desktop GUI)",
         "ready": "READY",
         "missing": "MISSING",
@@ -161,8 +161,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "nvn": "Backend NVN Vulkan estático (libnvn_ps5.a)",
         "code": "Código recompilado (liborbitals_code_ps5.a)",
         "shaders": "Paquete indexado de shaders (orbitals_shaders.pack)",
-        "eboot": f"FSELF firmado (out/{TITLE_ID}/eboot.bin)",
-        "dotnet": ".NET SDK (pre-traducción offline de shaders)",
+        "eboot": "FSELF firmado (eboot.bin)",
+        "dotnet": "Ejecutable dotnet en PATH (versión del entorno de ejecución sin verificar)",
         "pyqt6": "PyQt6 (interfaz gráfica)",
         "ready": "LISTO",
         "missing": "FALTANTE",
@@ -180,18 +180,26 @@ MESSAGES: dict[str, dict[str, str]] = {
 }
 
 
-def collect_readiness() -> dict[str, Any]:
+def _file_status(path: Path) -> dict[str, Any]:
+    return {"ok": path.is_file(), "path": str(path)}
+
+
+def collect_readiness(title_dir: Path | None = None, shader_cache_dir: Path | None = None) -> dict[str, Any]:
+    title_dir = title_dir or default_title_dir()
+    shader_cache_dir = shader_cache_dir or default_shaders_dir()
+    shader_pack = shader_cache_dir if shader_cache_dir.is_file() else shader_cache_dir / "orbitals_shaders.pack"
+    work_root = _build_work_root(title_dir)
     sdk_dir = resolve_sdk_dir()
     upstream_root = resolve_upstream_root()
     return {
         "sdk": {"ok": _is_valid_sdk(sdk_dir), "path": str(sdk_dir)},
         "upstream": {"ok": _is_valid_upstream(upstream_root), "path": str(upstream_root)},
-        "caps": {"ok": CAPS_PATH.is_file(), "path": str(CAPS_PATH)},
-        "runtime": {"ok": RUNTIME_ARCHIVE.is_file(), "path": str(RUNTIME_ARCHIVE)},
-        "nvn": {"ok": NVN_ARCHIVE.is_file(), "path": str(NVN_ARCHIVE)},
-        "code": {"ok": CODE_ARCHIVE.is_file(), "path": str(CODE_ARCHIVE)},
-        "shaders": {"ok": SHADER_PACK.is_file(), "path": str(SHADER_PACK)},
-        "eboot": {"ok": VULKAN_EBOOT.is_file(), "path": str(VULKAN_EBOOT)},
+        "caps": _file_status(CAPS_PATH),
+        "runtime": _file_status(work_root / "runtime_ps5" / "liborbitals_rt_ps5.a"),
+        "nvn": _file_status(work_root / "nvn_ps5" / "libnvn_ps5.a"),
+        "code": _file_status(work_root / "game_obj_ps5" / "liborbitals_code_ps5.a"),
+        "shaders": _file_status(shader_pack),
+        "eboot": _file_status(title_dir / "eboot.bin"),
         "dotnet": {"ok": bool(shutil.which("dotnet")), "path": shutil.which("dotnet") or ""},
         "pyqt6": {"ok": importlib.util.find_spec("PyQt6") is not None, "path": "PyQt6"},
     }
@@ -254,6 +262,9 @@ def run_full_build(
     logo_image: Path | None = None,
     resolution: str = "1080",
     ue_fps: int = 30,
+    framegen: bool = True,
+    accept_bottom: bool = True,
+    game_language: int | None = None,
     jobs: int = 8,
     artwork_options: ArtworkOptions | None = None,
     lang: str = "en",
@@ -273,7 +284,7 @@ def run_full_build(
     if src_path is None:
         raise ValueError("game_dir / game_input is required")
 
-    work_root = title_dir.parent / "_work" if is_appimage_mode() else (PROJECT_ROOT / "build")
+    work_root = _build_work_root(title_dir)
     emit(5, "[1/7] Extracting / verifying game dump (.nup / exefs + romfs)...")
     resolved_game = resolve_game_source(
         src_path,
@@ -356,7 +367,13 @@ def run_full_build(
         resolution,
         "--ue-fps",
         str(ue_fps),
+        "--framegen",
+        str(int(framegen)),
+        "--accept-bottom",
+        str(int(accept_bottom)),
     ]
+    if game_language is not None:
+        asset_cmd += ["--game-language", str(game_language)]
     cov = cover_image or (artwork_options.cover_image if artwork_options else None)
     log = logo_image or (artwork_options.logo_image if artwork_options else None)
     if cov:
@@ -380,12 +397,27 @@ def run_full_build(
         decoder = kraken_dir / ("ooz_kraken.dll" if os.name == "nt" else "libooz_kraken.so")
         nxs_cache = work_root / "nxs_cache"
         nxs_work = work_root / "nxs_work"
+        romfs = resolved_game / "romfs"
+        image = resolved_game / "romfs.bin"
+        prepare = nx_dir / "nxs_prepare.py"
+        prep_env = None
+        if image.is_file():
+            from builder.romfs_shaders import image_version
+            romfs = image
+            # Use the image-aware driver with the selected upstream translator and decoder.
+            prepare = PROJECT_ROOT / "third_party/upstream/tools/nxshader/nxs_prepare.py"
+            prep_env = dict(os.environ, ORBITALS_SHADER_TOOL_DIR=str(nx_dir.resolve()))
+            version = image_version(image, image.stat())
+            # The loose shader driver clears its entire cache when its translator changes.
+            image_root = work_root / "nxs_images" / version
+            nxs_cache = image_root / "cache"
+            nxs_work = image_root / "work"
         prep_res = subprocess.run(
             [
                 sys.executable,
-                str(nx_dir / "nxs_prepare.py"),
+                str(prepare),
                 "--romfs",
-                str(resolved_game / "romfs"),
+                str(romfs),
                 "--cache",
                 str(nxs_cache),
                 "--work",
@@ -395,11 +427,13 @@ def run_full_build(
                 "--workers",
                 str(max(1, min(8, jobs))),
             ],
-            check=False,
+            check=False, env=prep_env,
         )
         # nxs_prepare.py exits 0 (all translated) or 2 (partial: e.g. 23,134/23,144 valid, 10 unsupported Ampere ops).
         if prep_res.returncode not in (0, 2) or not any((nxs_cache / "vk").glob("*.spv")):
             raise subprocess.CalledProcessError(prep_res.returncode, prep_res.args)
+        if romfs == image and image_version(image, image.stat()) != version:
+            raise ValueError(f"RomFS image changed during shader preparation: {image}")
         subprocess.run(
             [
                 sys.executable,
@@ -425,6 +459,19 @@ def run_full_build(
 
     emit(100, "[ok] Build stage complete.")
     return resolved_game
+
+
+def deploy_title_from_input(
+    host: str, port: int, title_dir: Path, *, game_input: Path | None, **options: Any
+) -> DeployResult:
+    game_dir = None
+    if game_input is not None:
+        work_root = title_dir.parent / "_work" if is_appimage_mode() else PROJECT_ROOT / "build"
+        game_dir = resolve_game_source(
+            game_input, work_dir=work_root / "game_data", upstream_root=resolve_upstream_root(),
+            allow_partial_upload=True,
+        )
+    return deploy_full_title(host, port, title_dir, game_dir=game_dir, **options)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -464,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         did_any = True
-        st = collect_readiness()
+        st = collect_readiness(args.title_dir, args.shader_cache_dir)
         print(json.dumps(st, indent=2) if args.json else format_readiness(st, args.lang))
 
     if args.show_layout:
@@ -485,6 +532,7 @@ def main(argv: list[str] | None = None) -> int:
             generate_ps5_home_dds(sce_sys, options=art_opts)
         print(f"[ok] Artwork written to {sce_sys}")
 
+    deploy_input = args.game_dir
     if args.build:
         did_any = True
         game_dir = args.game_dir or (
@@ -493,7 +541,7 @@ def main(argv: list[str] | None = None) -> int:
         if game_dir is None:
             print(msg["need_game_dir"], file=sys.stderr)
             return 2
-        out = run_full_build(
+        deploy_input = run_full_build(
             game_dir=game_dir,
             title_dir=args.title_dir,
             shader_cache_dir=args.shader_cache_dir,
@@ -505,7 +553,7 @@ def main(argv: list[str] | None = None) -> int:
             artwork_options=art_opts,
             lang=args.lang,
         )
-        print(f"{msg['build_done']} {out}")
+        print(f"{msg['build_done']} {deploy_input}")
 
     if args.deploy_ftp:
         did_any = True
@@ -520,12 +568,12 @@ def main(argv: list[str] | None = None) -> int:
                 progress_cb=print,
             )
         else:
-            res = deploy_full_title(
+            res = deploy_title_from_input(
                 args.deploy_ftp,
                 port=args.ftp_port,
                 title_dir=args.title_dir,
                 shader_cache_dir=args.shader_cache_dir,
-                game_dir=args.game_dir,
+                game_input=deploy_input,
                 include_shaders=args.include_shaders,
                 storage_root=args.storage_root,
                 force=args.force,

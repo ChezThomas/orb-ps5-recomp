@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import ftplib
 import posixpath
+import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from builder import PROJECT_ROOT, REMOTE_DATA_ROOT, REMOTE_TITLE_ROOT, TITLE_ID
+from builder import PROJECT_ROOT, REMOTE_DATA_ROOT, REMOTE_TITLE_ROOT, TITLE_ID, bundled_pipeline_seed
 
 DEFAULT_TITLE_DIR = PROJECT_ROOT / "out" / TITLE_ID
 DEFAULT_SHADER_CACHE_DIR = PROJECT_ROOT / "build" / "shader_cache"
@@ -21,6 +23,7 @@ ALWAYS_UPLOAD_NAMES: frozenset[str] = frozenset(
         "Orbitals.ini",
         "param.json",
         "manifest.tsv",
+        "pipeline_seed.tsv",
     }
 )
 SIZE_SKIP_MIN_BYTES = 65536  # 64 KiB
@@ -33,6 +36,13 @@ SUPPORTED_STORAGE_ROOTS: tuple[str, ...] = (
     "/mnt/usb2",
 )
 
+TITLE_ARTWORK_NAMES = ("icon0.png", "pic0.dds", "pic1.dds")
+TITLE_ARTWORK_PATHS = frozenset(
+    f"{root}/homebrew/{TITLE_ID}/sce_sys/{name}"
+    for root in SUPPORTED_STORAGE_ROOTS
+    for name in TITLE_ARTWORK_NAMES
+)
+
 ALLOWED_REMOTE_PREFIXES: tuple[str, ...] = tuple(
     p
     for root in SUPPORTED_STORAGE_ROOTS
@@ -43,8 +53,27 @@ ALLOWED_REMOTE_PREFIXES: tuple[str, ...] = tuple(
     )
 )
 
+# The entry table maps offsets for the deployed executable. Rebuilding can change
+# either file without changing its length.
+RUNTIME_BUILD_PATHS = frozenset(
+    path
+    for root in SUPPORTED_STORAGE_ROOTS
+    for path in (
+        f"{root}/homebrew/{TITLE_ID}/eboot.bin",
+        f"{root}/orbitals-ps5/Orbitals_data/ent_table.bin",
+    )
+)
+
 PROTECTED_SAVE_PREFIX = f"{REMOTE_DATA_ROOT}/saves"
 PROTECTED_SAVE_PREFIXES: tuple[str, ...] = tuple(f"{root}/orbitals-ps5/saves" for root in SUPPORTED_STORAGE_ROOTS)
+
+
+# Same-size rebuilds of these artifacts must replace the installed file as a unit.
+STAGED_UPLOAD_PATHS = frozenset(
+    f"{root}/orbitals-ps5/{member}"
+    for root in SUPPORTED_STORAGE_ROOTS
+    for member in ("Orbitals_data/romfs.bin", "Orbitals_nvn/cache/orbitals_shaders.pack")
+)
 
 
 @dataclass(frozen=True)
@@ -162,6 +191,15 @@ PLANNED_REMOTE_DIRS: tuple[str, ...] = (
 )
 
 
+def _always_upload(remote_path: str) -> bool:
+    # Fixed-size BC7 artwork and paired runtime binaries must always refresh on incremental deploy.
+    return (
+        remote_path in TITLE_ARTWORK_PATHS
+        or remote_path in RUNTIME_BUILD_PATHS
+        or posixpath.basename(remote_path) in ALWAYS_UPLOAD_NAMES
+    )
+
+
 def should_skip_by_size(
     remote_path: str,
     local_size: int,
@@ -171,15 +209,14 @@ def should_skip_by_size(
 ) -> bool:
     """Return True if *remote_path* may be skipped by matching FTP SIZE.
 
-    Small files (<= 64 KiB) and mutable control/config/manifest files
-    (``Orbitals.ini``, ``param.json``, ``manifest.tsv``) are
-    always uploaded so same-size updates are never skipped.
+    Small files (<= 64 KiB) and the mutable files in ALWAYS_UPLOAD_NAMES
+    are always uploaded, even when their size matches.
     """
     if force or remote_size is None:
         return False
-    if local_size <= SIZE_SKIP_MIN_BYTES:
+    if local_size <= SIZE_SKIP_MIN_BYTES or remote_path in STAGED_UPLOAD_PATHS:
         return False
-    if posixpath.basename(remote_path) in ALWAYS_UPLOAD_NAMES:
+    if _always_upload(remote_path):
         return False
     return remote_size == local_size
 
@@ -371,6 +408,40 @@ class DkbFullFtpDeployer:
         self.chmod_777(safe)
         return safe
 
+    def upload_staged(self, source: Path, remote: str) -> str:
+        remote = _assert_writable_remote(remote)
+        temporary = f"{remote}.{uuid.uuid4().hex}.part"
+        try:
+            self.upload_file(source, temporary)
+            received = self.size_if_exists(temporary)
+            if received is not None and received != source.stat().st_size:
+                raise OSError(f"FTP transfer size mismatch: {remote}")
+            self._require_ftp().rename(temporary, remote)
+        except BaseException:
+            with suppress(*ftplib.all_errors):
+                self.delete_quiet(temporary)
+            raise
+        return remote
+
+    def check_loose_romfs_destination(self, data_dir: str) -> None:
+        # Some ftpsrv versions report size zero for a missing file. List the
+        # directory instead, from CWD because ftpsrv's MLSD ignores its argument.
+        self.mkdir_p(data_dir)
+        ftp = self._require_ftp()
+        ftp.cwd(data_dir)
+        lines: list[str] = []
+        try:
+            ftp.retrlines("MLSD", lines.append)
+            names = [entry.partition(" ")[2] for entry in lines]
+        except ftplib.error_perm as exc:
+            if not str(exc).startswith(("500", "501", "502", "504")):
+                raise
+            names = []
+            ftp.retrlines("NLST", names.append)
+        if any(posixpath.basename(name) == "romfs.bin" for name in names):
+            raise ValueError(f"Move {data_dir}/romfs.bin aside before deploying loose RomFS files; "
+                             "the game opens the image first.")
+
     def close(self) -> None:
         if self._ftp is None:
             return
@@ -450,10 +521,16 @@ def _build_full_upload_plan(
         (libc_prx, _assert_writable_remote(f"{title_remote}/sce_module/libc.prx")),
     ]
 
-    for art_name in ("icon0.png", "pic0.dds", "pic1.dds"):
+    for art_name in TITLE_ARTWORK_NAMES:
         art_path = title_dir / "sce_sys" / art_name
         if art_path.is_file():
             plan.append((art_path, _assert_writable_remote(f"{title_remote}/sce_sys/{art_name}")))
+
+    seed = bundled_pipeline_seed()
+    if seed is not None:
+        seed_dir = f"{title_remote}/Orbitals_nvn"
+        dirs.append(assert_safe_remote(seed_dir))
+        plan.append((seed, _assert_writable_remote(f"{seed_dir}/pipeline_seed.tsv")))
 
     if include_ini:
         ini_path = Path(orbitals_ini) if orbitals_ini is not None else (title_dir / "Orbitals.ini")
@@ -464,6 +541,8 @@ def _build_full_upload_plan(
         sc = Path(shader_cache_dir)
         pack = sc if sc.is_file() else (sc / "orbitals_shaders.pack")
         if pack.is_file():
+            if pack.stat().st_size == 0:
+                raise ValueError(f"Empty shader pack: {pack}")
             plan.append((pack, _assert_writable_remote(f"{data_remote}/Orbitals_nvn/cache/orbitals_shaders.pack")))
         elif sc.is_dir():
             extra_dirs, shader_uploads = _collect_tree_uploads(sc, f"{data_remote}/Orbitals_nvn/cache")
@@ -472,7 +551,15 @@ def _build_full_upload_plan(
 
     if game_dir is not None and Path(game_dir).is_dir():
         if include_romfs:
-            for sub in ("exefs", "romfs"):
+            image = Path(game_dir) / "romfs.bin"
+            subdirs = ("exefs", "romfs")
+            if image.is_file():
+                if image.stat().st_size == 0:
+                    raise ValueError(f"Empty RomFS image: {image}")
+                # The runtime opens romfs.bin before checking the loose directory.
+                plan.insert(0, (image, _assert_writable_remote(f"{data_remote}/Orbitals_data/romfs.bin")))
+                subdirs = ("exefs",)
+            for sub in subdirs:
                 sub_dir = Path(game_dir) / sub
                 if sub_dir.is_dir():
                     extra_dirs, sub_uploads = _collect_tree_uploads(
@@ -540,16 +627,22 @@ def deploy_full_title(
     uploaded: list[str] = []
     skipped: list[str] = []
 
+    data_dir = f"{storage_root}/orbitals-ps5/Orbitals_data"
     with DkbFullFtpDeployer(host=host.strip(), port=port, ftp_factory=ftp_factory) as deployer:
+        if any(remote.startswith(f"{data_dir}/romfs/") for _, remote in plan):
+            deployer.check_loose_romfs_destination(data_dir)
         for remote_dir in dirs:
             deployer.mkdir_p(remote_dir)
             deployer.chmod_777(remote_dir)
             _log(f"mkdir {remote_dir}")
 
         for local_path, remote_path in plan:
+            if remote_path in STAGED_UPLOAD_PATHS:
+                _log(f"upload ({local_path.stat().st_size:,} B): {remote_path}")
+                uploaded.append(deployer.upload_staged(local_path, remote_path))
+                continue
             local_size = local_path.stat().st_size
-            basename = posixpath.basename(remote_path)
-            if not force and local_size > SIZE_SKIP_MIN_BYTES and basename not in ALWAYS_UPLOAD_NAMES:
+            if not force and local_size > SIZE_SKIP_MIN_BYTES and not _always_upload(remote_path):
                 remote_size = deployer.size_if_exists(remote_path)
                 if should_skip_by_size(remote_path, local_size, remote_size, force=force):
                     skipped.append(remote_path)

@@ -47,6 +47,49 @@ def test_resolve_unpacked_folder_direct_and_nested(tmp_path: Path) -> None:
     assert resolve_game_source(outer, work_dir=tmp_path / "work") == nested
 
 
+@pytest.mark.parametrize(("older", "newer"), [("v65536", "v131072"), ("1.9", "1.10")])
+def test_resolve_highest_complete_update(tmp_path: Path, older: str, newer: str) -> None:
+    _create_fake_dump(tmp_path / "base")
+    _create_fake_dump(tmp_path / "updates" / older)
+    latest = _create_fake_dump(tmp_path / "updates" / newer)
+    (tmp_path / "updates" / "v999999" / "exefs").mkdir(parents=True)
+
+    assert resolve_game_source(tmp_path, work_dir=tmp_path / "work") == latest
+
+
+def test_wrapped_update_respects_search_depth(tmp_path: Path) -> None:
+    wrapper = tmp_path / "Game"
+    base = _create_fake_dump(wrapper / "base")
+    latest = _create_fake_dump(wrapper / "updates" / "v10")
+
+    assert locate_extracted_dump(tmp_path, max_depth=1) is None
+    assert locate_extracted_dump(tmp_path, max_depth=2) == base
+    assert locate_extracted_dump(tmp_path, max_depth=3) == latest
+    assert locate_extracted_dump(base) == base
+
+
+def test_shallow_dump_precedes_an_unrelated_nested_layout(tmp_path: Path) -> None:
+    _create_fake_dump(tmp_path / "a" / "base")
+    _create_fake_dump(tmp_path / "a" / "updates" / "v10")
+    shallow = _create_fake_dump(tmp_path / "b")
+    assert locate_extracted_dump(tmp_path) == shallow
+
+
+def test_resolve_wrapped_update_from_zip_and_cache(tmp_path: Path) -> None:
+    archive = tmp_path / "game.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for folder in ("base", "updates/v9", "updates/v10"):
+            for name in EXEFS_REQUIRED:
+                zf.writestr(f"Game/{folder}/exefs/{name}", folder.encode())
+
+    work = tmp_path / "work"
+    selected = resolve_game_source(archive, work_dir=work)
+    assert (selected / "exefs" / "main").read_bytes() == b"updates/v10"
+    logs: list[str] = []
+    assert resolve_game_source(archive, work_dir=work, log_cb=logs.append) == selected
+    assert any("Reusing already-extracted" in line for line in logs)
+
+
 def test_resolve_zip_archive_and_reuse_cache(tmp_path: Path) -> None:
     src = _create_fake_dump(tmp_path / "src_dump")
     zip_path = tmp_path / "dkb_dump.zip"
@@ -103,6 +146,38 @@ def test_resolve_nup_delegates_to_extract_nup(tmp_path: Path) -> None:
         resolved = resolve_game_source(nup_file, work_dir=work, upstream_root=fake_upstream)
     assert (resolved / "exefs" / "main").is_file()
     assert "extract_nup.py" in m_run.call_args[0][0][1]
+
+
+@pytest.mark.parametrize("member", ["Game.nup", "folder/Other.nup"])
+def test_wrapped_container_reuses_archive_cache(tmp_path: Path, member: str) -> None:
+    archive = tmp_path / "Game.zip"
+    work = tmp_path / "work"
+    upstream = tmp_path / "upstream"
+    tools = upstream / "tools"
+    tools.mkdir(parents=True)
+    (tools / "extract_nup.py").touch()
+
+    def fake_extract(cmd: list[str], check: bool) -> None:
+        contents = Path(cmd[2]).read_bytes()
+        dump = _create_fake_dump(Path(cmd[cmd.index("--out") + 1]) / "base")
+        (dump / "exefs" / "main").write_bytes(contents)
+
+    with mock.patch("builder.game_source.subprocess.run", side_effect=fake_extract) as extract:
+        for count, contents in enumerate((b"first", b"replacement"), start=1):
+            with zipfile.ZipFile(archive, "w") as wrapped:
+                wrapped.writestr(member, contents)
+            resolved = resolve_game_source(archive, work_dir=work, upstream_root=upstream)
+            assert (resolved / "exefs" / "main").read_bytes() == contents
+            with mock.patch("builder.game_source._safe_extract_zip", side_effect=AssertionError("cache miss")):
+                assert resolve_game_source(archive, work_dir=work, upstream_root=upstream) == resolved
+            assert extract.call_count == count
+
+        other_archive = tmp_path / "Second.zip"
+        with zipfile.ZipFile(other_archive, "w") as wrapped:
+            wrapped.writestr(member, b"independent")
+        other = resolve_game_source(other_archive, work_dir=work, upstream_root=upstream)
+        assert (other / "exefs" / "main").read_bytes() == b"independent"
+        assert (resolved / "exefs" / "main").read_bytes() == b"replacement"
 
 
 def test_resolve_xci_requires_keys_and_delegates(tmp_path: Path) -> None:

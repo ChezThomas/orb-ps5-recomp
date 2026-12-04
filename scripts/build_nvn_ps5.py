@@ -92,7 +92,8 @@ def build_builtin_shaders(nvn_dir: Path, out_dir: Path) -> None:
                 "void main() {",
                 "vec3 compose_hud(vec3 base) {\n"
                 "    if (pc.sharp.w > 0.5) {\n"
-                "        vec2 huv = gl_FragCoord.xy / max(pc.sharp.yz, vec2(1.0));\n"
+                "        vec2 display_size = pc.misc.x == 3.0 ? pc.misc.zw : pc.sharp.yz;\n"
+                "        vec2 huv = gl_FragCoord.xy / max(display_size, vec2(1.0));\n"
                 "        vec4 h = texture(hud_tex, huv);\n"
                 "        return mix(base, h.rgb, h.a);\n"
                 "    }\n"
@@ -145,7 +146,10 @@ def build_builtin_shaders(nvn_dir: Path, out_dir: Path) -> None:
             continue
         fg_var = fg_name.replace(".", "_")
         fg_out = out_dir / f"{fg_var}.h"
-        if not fg_out.is_file() or fg_out.stat().st_mtime < fg_src.stat().st_mtime:
+        inputs = [fg_src]
+        if fg_name in ("fg_flow.comp", "fg_warp.comp"):
+            inputs.append(fg_shader_dir / "fg_scene_cut.glsl")
+        if not fg_out.is_file() or fg_out.stat().st_mtime < max(p.stat().st_mtime for p in inputs):
             r = subprocess.run(
                 [glslang, "-V", "--target-env", "vulkan1.3", "--vn", f"{fg_var}_spv", "-o", str(fg_out), str(fg_src)],
                 capture_output=True,
@@ -561,12 +565,16 @@ static int nxs_pack_load(ent *e) {
         else hi = mid;
     }
     if (!hit || hit->spv_len < 20 || (hit->spv_len & 3) || !hit->json_len) return 0;
-    char *s = (char *)malloc(hit->spv_len);
-    char *j = (char *)malloc(hit->json_len + 1);
-    if (!s || !j) { free(s); free(j); return 0; }
-    if ((size_t)pread(g_pack_fd, s, hit->spv_len, (off_t)hit->spv_off) != hit->spv_len ||
-        (size_t)pread(g_pack_fd, j, hit->json_len, (off_t)hit->json_off) != hit->json_len) {
-        free(s); free(j); return 0;
+    size_t pair_size = (size_t)hit->spv_len + hit->json_len;
+    char *s = (char *)malloc(pair_size + 1);
+    if (!s) return 0;
+    char *j = s + hit->spv_len;
+    /* The pack writer places reflection immediately after the SPIR-V. */
+    int adjacent = hit->json_off >= hit->spv_off && hit->json_off - hit->spv_off == hit->spv_len;
+    size_t first_size = adjacent ? pair_size : hit->spv_len;
+    if ((size_t)pread(g_pack_fd, s, first_size, (off_t)hit->spv_off) != first_size ||
+        (!adjacent && (size_t)pread(g_pack_fd, j, hit->json_len, (off_t)hit->json_off) != hit->json_len)) {
+        free(s); return 0;
     }
     j[hit->json_len] = 0;
     e->sh = (nxs_shader){{0}, (const uint8_t *)s, hit->spv_len, j, hit->json_len};
@@ -800,6 +808,24 @@ static const vks_shader *fs_variant_l(const vks_shader *fs_, int flags) {
             "wchar_t *s = wcsrchr(out, L'\\\\'); if (!s) s = wcsrchr(out, L'/');",
             1,
         )
+        # Parse the two hexadecimal digits written for each pipeline state byte.
+        reader = "static void pw_read("
+        scan = 'if (sscanf(f2 + 2 * k, "%2x", &v) != 1) break;'
+        if reader in text and scan in text:
+            text = text.replace(reader, """static int pw_hex_digit(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+static int pw_state_byte(const char *text, unsigned *value) {
+    int hi = pw_hex_digit(text[0]), lo = pw_hex_digit(text[1]);
+    if (hi < 0 || lo < 0) return sscanf(text, "%2x", value) == 1;
+    *value = (unsigned)((hi << 4) | lo);
+    return 1;
+}
+""" + reader, 1)
+            text = text.replace(scan, "if (!pw_state_byte(f2 + 2 * k, &v)) break;", 1)
     elif name == "vk_replay.c":
         # Feed live GPU frame ms into the Orbitals PS5 HUD telemetry
         text = '#include "orbitals_hud_ps5.h"\n' + text
@@ -1533,32 +1559,65 @@ static int make_hud_pipeline(VkFormat fmt) {
 
 static int ensure_hud_resources(void) {
     if (g_p.hud_ready) return 1;
+    VkBuffer stage;
+    VkImage image;
+    VkImageView view;
+    VkDescriptorSet set;
+    vk_alloc stage_mem, image_mem;
     size_t bytes = (size_t)ORBITALS_HUD_W * (size_t)ORBITALS_HUD_H * 4u;
     VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
-    if (vkCreateBuffer(g_vk.dev, &bci, NULL, &g_p.hud_stage) != VK_SUCCESS) { VKRED("HUD stage buffer failed"); return 0; }
-    VkMemoryRequirements bmr; vkGetBufferMemoryRequirements(g_vk.dev, g_p.hud_stage, &bmr);
-    if (vk_alloc_mem(&bmr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &g_p.hud_stage_mem) || !g_p.hud_stage_mem.map) { VKRED("HUD stage mem failed"); return 0; }
-    vkBindBufferMemory(g_vk.dev, g_p.hud_stage, g_p.hud_stage_mem.mem, g_p.hud_stage_mem.off);
-    memset(g_p.hud_stage_mem.map, 0, bytes);
+    if (vkCreateBuffer(g_vk.dev, &bci, NULL, &stage) != VK_SUCCESS) { VKRED("HUD stage buffer failed"); return 0; }
+    VkMemoryRequirements bmr; vkGetBufferMemoryRequirements(g_vk.dev, stage, &bmr);
+    if (vk_alloc_mem(&bmr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &stage_mem)) {
+        VKRED("HUD stage mem failed");
+        vkDestroyBuffer(g_vk.dev, stage, NULL);
+        return 0;
+    }
+    if (!stage_mem.map || vkBindBufferMemory(g_vk.dev, stage, stage_mem.mem, stage_mem.off) != VK_SUCCESS) {
+        VKRED("HUD stage mapping or binding failed");
+        goto free_stage;
+    }
+    memset(stage_mem.map, 0, bytes);
 
     VkImageCreateInfo ic = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM,
                             {ORBITALS_HUD_W, ORBITALS_HUD_H, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
-    if (vkCreateImage(g_vk.dev, &ic, NULL, &g_p.hud_img) != VK_SUCCESS) { VKRED("HUD image failed"); return 0; }
-    VkMemoryRequirements imr; vkGetImageMemoryRequirements(g_vk.dev, g_p.hud_img, &imr);
-    if (vk_alloc_mem(&imr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &g_p.hud_mem)) { VKRED("HUD image mem failed"); return 0; }
-    vkBindImageMemory(g_vk.dev, g_p.hud_img, g_p.hud_mem.mem, g_p.hud_mem.off);
-    VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, g_p.hud_img, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {0},
+    if (vkCreateImage(g_vk.dev, &ic, NULL, &image) != VK_SUCCESS) { VKRED("HUD image failed"); goto free_stage; }
+    VkMemoryRequirements imr; vkGetImageMemoryRequirements(g_vk.dev, image, &imr);
+    if (vk_alloc_mem(&imr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &image_mem)) {
+        VKRED("HUD image mem failed");
+        vkDestroyImage(g_vk.dev, image, NULL);
+        goto free_stage;
+    }
+    if (vkBindImageMemory(g_vk.dev, image, image_mem.mem, image_mem.off) != VK_SUCCESS) {
+        VKRED("HUD image binding failed");
+        goto free_image;
+    }
+    VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, image, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {0},
                                  {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    if (vkCreateImageView(g_vk.dev, &vci, NULL, &g_p.hud_view) != VK_SUCCESS) { VKRED("HUD view failed"); return 0; }
+    if (vkCreateImageView(g_vk.dev, &vci, NULL, &view) != VK_SUCCESS) { VKRED("HUD view failed"); goto free_image; }
     VkDescriptorSetAllocateInfo da = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_p.dp, 1, &g_p.dsl};
-    if (vkAllocateDescriptorSets(g_vk.dev, &da, &g_p.hud_ds) != VK_SUCCESS) { VKRED("HUD ds alloc failed"); return 0; }
-    VkDescriptorImageInfo dii = {g_p.samp, g_p.hud_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_p.hud_ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dii, NULL, NULL};
+    if (vkAllocateDescriptorSets(g_vk.dev, &da, &set) != VK_SUCCESS) {
+        VKRED("HUD ds alloc failed");
+        vkDestroyImageView(g_vk.dev, view, NULL);
+        goto free_image;
+    }
+    VkDescriptorImageInfo dii = {g_p.samp, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dii, NULL, NULL};
     vkUpdateDescriptorSets(g_vk.dev, 1, &w, 0, NULL);
+    g_p.hud_stage = stage; g_p.hud_stage_mem = stage_mem;
+    g_p.hud_img = image; g_p.hud_mem = image_mem;
+    g_p.hud_view = view; g_p.hud_ds = set;
     g_p.hud_ready = 1;
     VKLOG("present: Orbitals L3+R3 HUD overlay initialized (%dx%d)", ORBITALS_HUD_W, ORBITALS_HUD_H);
     return 1;
+free_image:
+    vkDestroyImage(g_vk.dev, image, NULL);
+    vk_free_mem(&image_mem);
+free_stage:
+    vkDestroyBuffer(g_vk.dev, stage, NULL);
+    vk_free_mem(&stage_mem);
+    return 0;
 }
 """
         text = text.replace(
@@ -1664,7 +1723,10 @@ static int ensure_hud_resources(void) {
             "            vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 2, sets_, 0, NULL);\n"
             "            vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof fpc_, fpc_);\n"
             "        } else {\n"
-            "            pc[9] = W; pc[10] = H; pc[11] = hud_on_ ? 1.0f : 0.0f;\n"
+            "            /* FSR needs sharp.yz for the picture viewport. misc.zw is free in texture modes. */\n"
+            "            if (mode == 3.0f) { pc[6] = W; pc[7] = H; }\n"
+            "            else { pc[9] = W; pc[10] = H; }\n"
+            "            pc[11] = hud_on_ ? 1.0f : 0.0f;\n"
             "            VkDescriptorSet sets_[2] = { f->ds, hds_ };\n"
             "            vkCmdSetViewport(f->cb, 0, 1, &vp); vkCmdSetScissor(f->cb, 0, 1, &sc);\n"
             "            vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 2, sets_, 0, NULL);\n"

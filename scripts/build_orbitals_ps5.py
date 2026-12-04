@@ -228,6 +228,10 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "  if(!smooth) q->rate=target;",
         1,
     )
+    # Catch-up can cross two source frames in one output frame. Keep the interpolation phase fractional.
+    aq_step = "    if(q->phase>=1){ q->phase-=1; swr_aq_pop(q); }"
+    assert aq_step in aq_h, "audio_queue.h phase step anchor missing"
+    aq_h = aq_h.replace(aq_step, "    while(q->phase>=1){ q->phase-=1; if(q->count) swr_aq_pop(q); }", 1)
     aq_wait_anchor = "      if(q->count && (q->count>=q->prime || q->waiting>=q->prime)){"
     assert aq_wait_anchor in aq_h, "audio_queue.h prime wait timeout anchor missing"
     aq_h = aq_h.replace(
@@ -242,6 +246,28 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "      q->envelope-=1.f/240.f; if(q->envelope<=0.f){ q->envelope=0.f; q->primed=0; q->waiting=0; } continue;",
         1,
     )
+    # Crossfade to the real samples as soon as the producer refills the queue.
+    # Advancing the source here keeps repeated short underruns from adding delay.
+    fade_in = """    if(q->envelope<1){
+      q->envelope+=1.f/240.f; if(q->envelope>1) q->envelope=1;
+      out[i*2]=q->previous[0]*q->envelope; out[i*2+1]=q->previous[1]*q->envelope;
+      continue;
+    }"""
+    fade_changes = {
+        "  float previous[2],envelope;": "  OrbitalsAudioFade fade; float previous[2],envelope;",
+        "      out[i*2]=q->previous[0]*q->envelope;\n      out[i*2+1]=q->previous[1]*q->envelope;":
+            "      orbitals_audio_hold(&q->fade,q->previous,q->envelope,out+i*2);",
+        "q->envelope=0.f; q->primed=0;": "q->fade.last[0]=q->fade.last[1]=0.f; q->envelope=0.f; q->primed=0;",
+        fade_in: "    q->envelope=1.f;",
+        "    q->rate+=(target-q->rate)*.0005;":
+            "    orbitals_audio_resume(&q->fade,out+i*2);\n    q->rate+=(target-q->rate)*.0005;",
+    }
+    for old, new in fade_changes.items():
+        if aq_h.count(old) != 1:
+            raise ValueError(f"Expected one audio queue recovery anchor: {old}")
+        aq_h = aq_h.replace(old, new)
+    aq_h = '#include "orbitals_audio_fade.h"\n' + aq_h
+    write_if_changed(staged_dir / "orbitals_audio_fade.h", (PS5_DIR / "orbitals_audio_fade.h").read_text(encoding="utf-8"))
     write_if_changed(staged_dir / "audio_queue.h", aq_h)
 
     audio_c = (rt / "audio.c").read_text(encoding="utf-8")
@@ -257,6 +283,29 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         count=1,
         flags=re.S,
     )
+    # Keep the output clock running when the initial port open fails.
+    # Alternate upstream mixers may already manage their own device lifecycle.
+    port_recovery = {
+        "static int host_open(void){ return orbitals_audio_ps5_open(); }": (
+            "static int host_open(void){\n"
+            "  static u64 retry_at;\n"
+            "  u64 now=plat_ns();\n"
+            "  if(now<retry_at || audio_stopping()) return 0;\n"
+            "  if(orbitals_audio_ps5_open()) return 1;\n"
+            "  retry_at=now+1000000000ull;\n"
+            "  return 0;\n"
+            "}"
+        ),
+        "static int host_ready,host_tried;": "static int host_ready;",
+        "if(!host_tried){ host_tried=1; host_ready=host_open(); }": "if(!host_ready) host_ready=host_open(); ",
+        "  host_tried=1; host_ready=host_open();\n  if(host_ready && swr_aq_init(":
+            "  host_ready=host_open();\n  if(swr_aq_init(",
+        "  if(!host_ready) return;\n  if(!__atomic_load_n(&worker_running":
+            "  if(!__atomic_load_n(&worker_running",
+    }
+    if all(audio_c.count(old) == 1 for old in port_recovery):
+        for old, new in port_recovery.items():
+            audio_c = audio_c.replace(old, new, 1)
     audio_c = audio_c.replace(
         "while(sdl.queued(device)>48000*4/20 && !audio_stopping()) plat_sleep_ns(1000000);",
         "while(orbitals_audio_ps5_queued_bytes()>48000*4/50 && !audio_stopping()) plat_sleep_ns(1000000);",
@@ -346,16 +395,55 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     )
     write_if_changed(staged_dir / "nvn_hook.c", hook_c)
 
-    # 7) svc_fs.c: isolate per-user PS5 saves + lock-free concurrent pread() + NOPEN 256
+    # 7) svc_fs.c: isolate per-user saves and keep cached files open across concurrent reads.
     fs_c = (rt / "svc_fs.c").read_text(encoding="utf-8")
     fs_c = '#include "orbitals_plat_ps5.h"\n#include <unistd.h>\n' + fs_c
+    # Keep each name's original index when sorting wide RomFS directories.
+    scan_sort = """    char** idx=malloc(sizeof(char*)*(n?n:1)); int m=0;
+    for(int i=0;i<n;i++) if(isdir[i]==(pass==0)) idx[m++]=names[i];
+    qsort(idx,m,sizeof(char*),cmpname);
+    for(int k=0;k<m;k++){ int i=0; while(names[i]!=idx[k]) i++;
+"""
+    assert scan_sort in fs_c, "svc_fs.c scan_sort anchor missing"
+    fs_c = fs_c.replace(scan_sort, """    /* cmpname compares the first char * in each record. */
+    typedef struct { char *name; int index; } ScanEntry;
+    ScanEntry *idx=malloc(sizeof(*idx)*(n?n:1)); int m=0;
+    for(int i=0;i<n;i++) if(isdir[i]==(pass==0)) idx[m++]=(ScanEntry){names[i],i};
+    qsort(idx,m,sizeof(*idx),cmpname);
+    for(int k=0;k<m;k++){ int i=idx[k].index;
+""", 1)
     assert "#define NOPEN 48" in fs_c, "svc_fs.c NOPEN anchor missing"
     fs_c = fs_c.replace("#define NOPEN 48", "#define NOPEN 256", 1)
+    old_open = """static FILE* rf_open(const char* path){
+  int lru=0;
+  for(int i=0;i<NOPEN;i++){ if(openf[i].path==path){ openf[i].last=++openclk; return openf[i].f; } if(openf[i].last<openf[lru].last) lru=i; }
+  if(openf[lru].f) fclose(openf[lru].f);
+  openf[lru].f=plat_fopen(path,"rb"); openf[lru].path=path; openf[lru].last=++openclk; return openf[lru].f; }"""
+    cache_edits = (
+        ("static PMutex g_romlock;", "static PMutex g_romlock;\nstatic PCond rom_idle;"),
+        ("pm_init(&g_romlock);", "pm_init(&g_romlock); pc_init(&rom_idle);"),
+        ("static struct { const char* path; FILE* f; u64 last; } openf[NOPEN]; static u64 openclk;",
+         '#include "orbitals_romfs_cache.h"'),
+        (old_open, ""),
+    )
+    for original, replacement in cache_edits:
+        if fs_c.count(original) != 1:
+            raise ValueError(f"Unrecognized RomFS cache in svc_fs.c: {original.splitlines()[0]}")
+        fs_c = fs_c.replace(original, replacement, 1)
+    read_edits = (
+        ("#define FS_NOTFOUND RC(2,1)", '#define FS_NOTFOUND RC(2,1)\n#include "orbitals_romfs_read.h"'),
+        ("if(off+sz>rtotal)", "if(sz>rtotal-off)"),
+        ("romfs_read(off,GP(a),sz); return 0;", "return romfs_read(off,GP(a),sz);"),
+    )
+    for original, replacement in read_edits:
+        if fs_c.count(original) != 1:
+            raise ValueError(f"Unrecognized RomFS read path in svc_fs.c: {original}")
+        fs_c = fs_c.replace(original, replacement, 1)
     rraw_anchor = "  if(rraw){ pm_lock(&g_romlock); int r=plat_pread(rraw,d,size,off); pm_unlock(&g_romlock); return r<0? -1 : 0; }"
     assert rraw_anchor in fs_c, "svc_fs.c rraw pread anchor missing"
     fs_c = fs_c.replace(
         rraw_anchor,
-        "  if(rraw){ (void)orbitals_vm_back_range((uint64_t)(uintptr_t)d, size, 1); ssize_t r=pread(fileno(rraw),d,size,(off_t)off); return r<0? -1 : 0; }",
+        "  if(rraw){ (void)orbitals_vm_back_range((uint64_t)(uintptr_t)d, size, 1); return romfs_read_exact(fileno(rraw),d,size,off); }",
         1,
     )
     romread_anchor = (
@@ -369,14 +457,19 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     assert romread_anchor in fs_c, "svc_fs.c romfs_read pread anchor missing"
     fs_c = fs_c.replace(
         romread_anchor,
-        "    FILE* fp=rf_open(f->path);\n"
-        "    int fd=fp? fileno(fp) : -1;\n"
+        "    RomFileHandle* handle=rom_acquire(f->path);\n"
+        "    if(!handle){\n"
+        "      int result=(errno==ENOENT || errno==ENOTDIR)? FS_NOTFOUND : RC(2,5000);\n"
+        "      pm_unlock(&g_romlock); return result;\n"
+        "    }\n"
         "    static int tr_bk2=-1; if(tr_bk2<0){ const char* e=getenv(\"SWR_TRACE_BK2\"); tr_bk2= e && *e>='1' && *e<='2' ? *e-'0' : 0; }\n"
         "    pm_unlock(&g_romlock);\n"
         "    u64 t_rd= tr_bk2? plat_ns() : 0;\n"
         "    (void)orbitals_vm_back_range((uint64_t)(uintptr_t)d, n, 1);\n"
-        "    if(fd<0 || pread(fd,d,n,(off_t)(off-f->off))<(ssize_t)n){ memset(d,0,n); }\n"
-        "    pm_lock(&g_romlock);",
+        "    int result=romfs_read_exact(fileno(handle->file),d,n,off-f->off);\n"
+        "    pm_lock(&g_romlock);\n"
+        "    rom_release(handle,result!=0);\n"
+        "    if(result){ pm_unlock(&g_romlock); return result; }",
         1,
     )
     fs_c = fs_c.replace(
@@ -384,6 +477,29 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         '{ const char* ps5_sv=getenv("ORBITALS_PS5_SAVE_DIR"); if(ps5_sv && *ps5_sv) snprintf(p,sizeof p,"%s/%s",ps5_sv,kind); else snprintf(p,sizeof p,"%ssave/%s",g_datadir,kind); }',
         1,
     )
+    # Give DeleteDirectory its own nonrecursive handler.
+    delete_directory = r"""case 3: {
+      read_path(c,0,p,sizeof p);
+      const char* entry=p+strspn(p,"/\\");
+      while(*entry=='.' && strcspn(entry,"/\\")==1){
+        ++entry;
+        entry+=strspn(entry,"/\\");
+      }
+      if(!*entry) return RC(2,6031); /* DirectoryNotDeletable: the mount root */
+      host_path(fs,p,hp,sizeof hp);
+      if(rmdir(hp)==0) return 0;
+      if(errno==ENOTEMPTY || errno==EEXIST) return RC(2,8); /* DirectoryNotEmpty */
+      if(errno==ENOENT || errno==ENOTDIR) return FS_NOTFOUND;
+      if(errno==EBUSY) return RC(2,7); /* TargetLocked */
+      if(errno==EPERM || errno==EACCES || errno==EROFS) return RC(2,6400); /* PermissionDenied */
+      return RC(2,5000); /* Unexpected */
+    }
+    case 4: case 13: {"""
+    fs_c, count = re.subn(r"\bcase\s+3\s*:\s*case\s+4\s*:\s*case\s+13\s*:\s*\{",
+                          lambda _: delete_directory, fs_c)
+    if count != 1:
+        raise ValueError(f"Expected one directory deletion handler in svc_fs.c, found {count}")
+    fs_c = '#include <errno.h>\n' + fs_c
     write_if_changed(staged_dir / "svc_fs.c", fs_c)
 
     # 8) shader_proc.c: avoid fork/exec if referenced (check if needed)

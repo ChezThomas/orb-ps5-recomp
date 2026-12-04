@@ -6,11 +6,22 @@ from __future__ import annotations
 
 from pathlib import Path
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 TITLE_ID = "PPSA99201"
 REMOTE_TITLE_ROOT = f"/data/homebrew/{TITLE_ID}"
 REMOTE_DATA_ROOT = "/data/orbitals-ps5"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def bundled_pipeline_seed() -> Path | None:
+    for seed in (
+        PROJECT_ROOT / "ps5" / "pipeline_seed.tsv",
+        PROJECT_ROOT / "third_party/upstream/tools/nxshader/pipeline_seeds/0f8ef52cf4eee37628f366a539d5d6ad.tsv",
+    ):
+        if seed.is_file():
+            return seed
+    return None
+
 
 __all__ = [
     "PROJECT_ROOT",
@@ -18,4 +29,5 @@ __all__ = [
     "REMOTE_TITLE_ROOT",
     "TITLE_ID",
     "__version__",
+    "bundled_pipeline_seed",
 ]

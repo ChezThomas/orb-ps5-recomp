@@ -420,6 +420,17 @@ def discover_address_range_chunks(
     return matched
 
 
+def _entry_table_is_complete(path: Path) -> bool:
+    with path.open("rb") as table:
+        header = table.read(8)
+        if len(header) != 8:
+            return False
+        magic, count = struct.unpack("<II", header)
+        size = os.fstat(table.fileno()).st_size
+        # Each entry contributes a 32-bit offset and a 32-bit function index.
+        return magic == ENT_TABLE_MAGIC and count > 0 and size == 8 + count * 8
+
+
 def stage_ps5_module_c(build_dir: Path, game_data: Path) -> tuple[Path, Path]:
     """Offload ENT_OFF/ENT_FN (28.6 MiB .rodata) to ent_table.bin and ENT_ADDR/ENT_PTR (57.1 MiB .bss) to DMEM calloc."""
     mod_src = build_dir / "module.c"
@@ -429,8 +440,9 @@ def stage_ps5_module_c(build_dir: Path, game_data: Path) -> tuple[Path, Path]:
     if (
         mod_out.is_file()
         and ent_bin.is_file()
-        and mod_out.stat().st_mtime >= mod_src.stat().st_mtime
+        and mod_out.stat().st_mtime_ns >= max(mod_src.stat().st_mtime_ns, Path(__file__).stat().st_mtime_ns)
         and ent_bin.stat().st_mtime >= mod_src.stat().st_mtime
+        and _entry_table_is_complete(ent_bin)
     ):
         print(f"[mod] Reusing {mod_out.name} + {ent_bin} ({ent_bin.stat().st_size / (1024*1024):.1f} MiB)")
         return mod_out, ent_bin
@@ -479,27 +491,38 @@ def stage_ps5_module_c(build_dir: Path, game_data: Path) -> tuple[Path, Path]:
                 assert m, f"Failed to parse ENT init loop: {s}"
                 cnt = int(m.group(1))
                 cbase = m.group(2)
-                out_lines.append(
-                    f' if(!ENT_ADDR){{\n'
-                    f'   ENT_ADDR=(u64*)calloc({cnt}u, sizeof(u64));\n'
-                    f'   ENT_PTR=(GuestFn*)calloc({cnt}u, sizeof(GuestFn));\n'
-                    f'   u32 *tmp_off=(u32*)malloc({cnt}u * sizeof(u32));\n'
-                    f'   u32 *tmp_fn=(u32*)malloc({cnt}u * sizeof(u32));\n'
-                    f'   FILE *ef=fopen("/app0/Orbitals_data/ent_table.bin", "rb");\n'
-                    f'   if(!ef) ef=fopen("{PS5_ENT_TABLE_RUNTIME_PATH}", "rb");\n'
-                    f'   u32 hdr[2]={{0,0}};\n'
-                    f'   if(!ENT_ADDR || !ENT_PTR || !tmp_off || !tmp_fn || !ef ||\n'
-                    f'      fread(hdr, 4, 2, ef)!=2 || hdr[0]!=0x{ENT_TABLE_MAGIC:08X}u || hdr[1]!={cnt}u ||\n'
-                    f'      fread(tmp_off, 4, {cnt}u, ef)!={cnt}u || fread(tmp_fn, 4, {cnt}u, ef)!={cnt}u){{\n'
-                    f'     orbitals_ps5_klog("[orbitals-ps5] FATAL: failed to load {PS5_ENT_TABLE_RUNTIME_PATH}\\n");\n'
-                    f'     if(ef) fclose(ef); free(tmp_off); free(tmp_fn); return NULL;\n'
-                    f'   }}\n'
-                    f'   fclose(ef);\n'
-                    f'   for(u32 i=0;i<{cnt}u;i++){{ ENT_ADDR[i]={cbase}+tmp_off[i]; ENT_PTR[i]=FNS[tmp_fn[i]]; }}\n'
-                    f'   free(tmp_off); free(tmp_fn);\n'
-                    f'   orbitals_ps5_klog("[orbitals-ps5] loaded ent_table.bin ({cnt} entries) into DMEM\\n");\n'
-                    f' }}\n'
-                )
+                out_lines.append(f""" if(!ENT_ADDR){{
+   FILE *ef=fopen("/app0/Orbitals_data/ent_table.bin", "rb");
+   if(!ef) ef=fopen("{PS5_ENT_TABLE_RUNTIME_PATH}", "rb");
+   u32 hdr[2], block[1024];
+   int ok=ef && fread(hdr, sizeof(*hdr), 2, ef)==2 && hdr[0]==0x{ENT_TABLE_MAGIC:08X}u && hdr[1]=={cnt}u;
+   u64 *addrs=ok ? malloc({cnt}u * sizeof(*addrs)) : NULL;
+   GuestFn *ptrs=addrs ? malloc({cnt}u * sizeof(*ptrs)) : NULL;
+   ok=ok && addrs && ptrs;
+   /* The file stores all address offsets first, followed by all function indices. */
+   for(int table=0;ok && table<2;table++){{
+     for(u32 pos=0;ok && pos<{cnt}u;){{
+       u32 n={cnt}u-pos;
+       if(n>sizeof(block)/sizeof(*block)) n=sizeof(block)/sizeof(*block);
+       if(fread(block, sizeof(*block), n, ef)!=n){{ ok=0; break; }}
+       if(table==0) for(u32 j=0;j<n;j++) addrs[pos+j]={cbase}+block[j];
+       else for(u32 j=0;j<n;j++){{
+         if(block[j]>=sizeof(FNS)/sizeof(*FNS)){{ ok=0; break; }}
+         ptrs[pos+j]=FNS[block[j]];
+       }}
+       pos+=n;
+     }}
+   }}
+   if(ef) fclose(ef);
+   if(!ok){{
+     free(addrs); free(ptrs);
+     orbitals_ps5_klog("[orbitals-ps5] FATAL: failed to load {PS5_ENT_TABLE_RUNTIME_PATH}\\n");
+     return NULL;
+   }}
+   ENT_ADDR=addrs; ENT_PTR=ptrs;
+   orbitals_ps5_klog("[orbitals-ps5] loaded ent_table.bin ({cnt} entries) into DMEM\\n");
+ }}
+""")
             else:
                 out_lines.append(line)
 
