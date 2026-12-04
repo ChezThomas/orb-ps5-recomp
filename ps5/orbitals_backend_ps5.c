@@ -96,7 +96,7 @@ typedef struct OrbPadSlot {
     int motion_on;
     uint64_t rumble_end_ns;
     int rumble_active;
-    uint32_t captured_gyro_buttons;
+    uint32_t menu_buttons;
     OrbPs5PadData state;
 } OrbPadSlot;
 
@@ -437,7 +437,7 @@ void video_poll(void) {
 
         if (connected) {
             if (previous_connection != g_slots[s].state.connected_count) {
-                g_slots[s].captured_gyro_buttons = 0;
+                g_slots[s].menu_buttons = 0;
                 previous_buttons = 0;
             }
             pressed[s] = raw_btns[s] & ~previous_buttons;
@@ -478,14 +478,17 @@ void video_poll(void) {
         int connected = staged_conn[s];
         bool allowed = s != 0 || !consume_p1;
         const OrbPs5PadData *d = &g_slots[s].state;
-        /* A press used by the deck stays out of the gyro controls until release. */
-        g_slots[s].captured_gyro_buttons &= d->buttons;
-        if (!allowed) g_slots[s].captured_gyro_buttons |= pressed[s];
+        /* A press used by the deck stays out of gameplay until release. */
+        g_slots[s].menu_buttons &= d->buttons;
+        if (!allowed) g_slots[s].menu_buttons |= pressed[s];
+        if (g_slots[s].menu_buttons) {
+            staged[s].buttons &= ~map_ps5_to_switch_buttons(g_slots[s].menu_buttons, 0, 0);
+        }
         /* On a missed menu read, keep the last button state and clear pending aim with zero samples. */
         if (have_sample[s] || (!allowed && d->connected && g_slots[s].motion_on && orbitals_gyro_wanted())) {
             u16 zl = (u16)((uint32_t)d->l2 * 128u);
             /* The gyro controls use SDL gamepad button indices. */
-            uint32_t gameplay = d->buttons & ~g_slots[s].captured_gyro_buttons;
+            uint32_t gameplay = d->buttons & ~g_slots[s].menu_buttons;
             u32 buttons = 0;
             if (gameplay & PS5_BTN_L3)       buttons |= 1u << 7;
             if (gameplay & PS5_BTN_R3)       buttons |= 1u << 8;
