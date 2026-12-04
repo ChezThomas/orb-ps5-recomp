@@ -64,25 +64,25 @@ static int make_img(fg_img_t *o, uint32_t w, uint32_t h, VkFormat fmt, VkImageUs
         {w, h, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
         usage, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED
     };
-    if (vkCreateImage(g_vk.dev, &ic, NULL, &o->img) != VK_SUCCESS) return -1;
+    fg_img_t image = {0};
+    if (vkCreateImage(g_vk.dev, &ic, NULL, &image.img) != VK_SUCCESS) return -1;
     VkMemoryRequirements mr;
-    vkGetImageMemoryRequirements(g_vk.dev, o->img, &mr);
-    if (vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &o->mem)) {
-        vkDestroyImage(g_vk.dev, o->img, NULL);
-        o->img = VK_NULL_HANDLE;
+    vkGetImageMemoryRequirements(g_vk.dev, image.img, &mr);
+    if (vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &image.mem)) {
+        vkDestroyImage(g_vk.dev, image.img, NULL);
         return -1;
     }
-    vkBindImageMemory(g_vk.dev, o->img, o->mem.mem, o->mem.off);
     VkImageViewCreateInfo vc = {
-        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, o->img, VK_IMAGE_VIEW_TYPE_2D,
+        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, image.img, VK_IMAGE_VIEW_TYPE_2D,
         fmt, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
     };
-    if (vkCreateImageView(g_vk.dev, &vc, NULL, &o->view) != VK_SUCCESS) {
-        vkDestroyImage(g_vk.dev, o->img, NULL);
-        vk_free_mem(&o->mem);
-        o->img = VK_NULL_HANDLE;
+    if (vkBindImageMemory(g_vk.dev, image.img, image.mem.mem, image.mem.off) != VK_SUCCESS ||
+        vkCreateImageView(g_vk.dev, &vc, NULL, &image.view) != VK_SUCCESS) {
+        vkDestroyImage(g_vk.dev, image.img, NULL);
+        vk_free_mem(&image.mem);
         return -1;
     }
+    *o = image;
     return 0;
 }
 
@@ -229,11 +229,22 @@ int orbitals_fg_ensure(uint32_t w, uint32_t h, VkPipelineLayout present_pl,
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
         VK_SHARING_MODE_EXCLUSIVE, 0, NULL
     };
-    if (vkCreateBuffer(g_vk.dev, &bci, NULL, &g_fg.sad_buf) != VK_SUCCESS) { orbitals_fg_shutdown(); return 0; }
+    VkBuffer sad_buf;
+    vk_alloc sad_mem;
+    if (vkCreateBuffer(g_vk.dev, &bci, NULL, &sad_buf) != VK_SUCCESS) { orbitals_fg_shutdown(); return 0; }
     VkMemoryRequirements bmr;
-    vkGetBufferMemoryRequirements(g_vk.dev, g_fg.sad_buf, &bmr);
-    if (vk_alloc_mem(&bmr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &g_fg.sad_mem)) { orbitals_fg_shutdown(); return 0; }
-    vkBindBufferMemory(g_vk.dev, g_fg.sad_buf, g_fg.sad_mem.mem, g_fg.sad_mem.off);
+    vkGetBufferMemoryRequirements(g_vk.dev, sad_buf, &bmr);
+    if (vk_alloc_mem(&bmr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &sad_mem)) {
+        vkDestroyBuffer(g_vk.dev, sad_buf, NULL);
+        orbitals_fg_shutdown();
+        return 0;
+    }
+    g_fg.sad_buf = sad_buf;
+    g_fg.sad_mem = sad_mem;
+    if (vkBindBufferMemory(g_vk.dev, sad_buf, sad_mem.mem, sad_mem.off) != VK_SUCCESS) {
+        orbitals_fg_shutdown();
+        return 0;
+    }
 
     if (make_copy_pipe(present_pl, vs_spv, vs_bytes, fs_spv, fs_bytes)) { orbitals_fg_shutdown(); return 0; }
 
