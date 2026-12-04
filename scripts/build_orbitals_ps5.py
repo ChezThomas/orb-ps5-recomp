@@ -326,11 +326,27 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     )
     write_if_changed(staged_dir / "nvn_hook.c", hook_c)
 
-    # 7) svc_fs.c: isolate per-user PS5 saves + lock-free concurrent pread() + NOPEN 256
+    # 7) svc_fs.c: isolate per-user saves and keep cached files open across concurrent reads.
     fs_c = (rt / "svc_fs.c").read_text(encoding="utf-8")
     fs_c = '#include "orbitals_plat_ps5.h"\n#include <unistd.h>\n' + fs_c
     assert "#define NOPEN 48" in fs_c, "svc_fs.c NOPEN anchor missing"
     fs_c = fs_c.replace("#define NOPEN 48", "#define NOPEN 256", 1)
+    old_open = """static FILE* rf_open(const char* path){
+  int lru=0;
+  for(int i=0;i<NOPEN;i++){ if(openf[i].path==path){ openf[i].last=++openclk; return openf[i].f; } if(openf[i].last<openf[lru].last) lru=i; }
+  if(openf[lru].f) fclose(openf[lru].f);
+  openf[lru].f=plat_fopen(path,"rb"); openf[lru].path=path; openf[lru].last=++openclk; return openf[lru].f; }"""
+    cache_edits = (
+        ("static PMutex g_romlock;", "static PMutex g_romlock;\nstatic PCond rom_idle;"),
+        ("pm_init(&g_romlock);", "pm_init(&g_romlock); pc_init(&rom_idle);"),
+        ("static struct { const char* path; FILE* f; u64 last; } openf[NOPEN]; static u64 openclk;",
+         '#include "orbitals_romfs_cache.h"'),
+        (old_open, ""),
+    )
+    for original, replacement in cache_edits:
+        if fs_c.count(original) != 1:
+            raise ValueError(f"Unrecognized RomFS cache in svc_fs.c: {original.splitlines()[0]}")
+        fs_c = fs_c.replace(original, replacement, 1)
     rraw_anchor = "  if(rraw){ pm_lock(&g_romlock); int r=plat_pread(rraw,d,size,off); pm_unlock(&g_romlock); return r<0? -1 : 0; }"
     assert rraw_anchor in fs_c, "svc_fs.c rraw pread anchor missing"
     fs_c = fs_c.replace(
@@ -349,14 +365,15 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     assert romread_anchor in fs_c, "svc_fs.c romfs_read pread anchor missing"
     fs_c = fs_c.replace(
         romread_anchor,
-        "    FILE* fp=rf_open(f->path);\n"
-        "    int fd=fp? fileno(fp) : -1;\n"
+        "    RomFileHandle* handle=rom_acquire(f->path);\n"
+        "    int fd=handle? fileno(handle->file) : -1;\n"
         "    static int tr_bk2=-1; if(tr_bk2<0){ const char* e=getenv(\"SWR_TRACE_BK2\"); tr_bk2= e && *e>='1' && *e<='2' ? *e-'0' : 0; }\n"
         "    pm_unlock(&g_romlock);\n"
         "    u64 t_rd= tr_bk2? plat_ns() : 0;\n"
         "    (void)orbitals_vm_back_range((uint64_t)(uintptr_t)d, n, 1);\n"
         "    if(fd<0 || pread(fd,d,n,(off_t)(off-f->off))<(ssize_t)n){ memset(d,0,n); }\n"
-        "    pm_lock(&g_romlock);",
+        "    pm_lock(&g_romlock);\n"
+        "    if(handle) rom_release(handle);",
         1,
     )
     fs_c = fs_c.replace(
