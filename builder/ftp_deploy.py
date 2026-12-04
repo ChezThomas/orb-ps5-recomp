@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from builder import PROJECT_ROOT, REMOTE_DATA_ROOT, REMOTE_TITLE_ROOT, TITLE_ID
+from builder import PROJECT_ROOT, REMOTE_DATA_ROOT, REMOTE_TITLE_ROOT, TITLE_ID, bundled_pipeline_seed
 
 DEFAULT_TITLE_DIR = PROJECT_ROOT / "out" / TITLE_ID
 DEFAULT_SHADER_CACHE_DIR = PROJECT_ROOT / "build" / "shader_cache"
@@ -21,6 +21,7 @@ ALWAYS_UPLOAD_NAMES: frozenset[str] = frozenset(
         "Orbitals.ini",
         "param.json",
         "manifest.tsv",
+        "pipeline_seed.tsv",
     }
 )
 SIZE_SKIP_MIN_BYTES = 65536  # 64 KiB
@@ -171,9 +172,8 @@ def should_skip_by_size(
 ) -> bool:
     """Return True if *remote_path* may be skipped by matching FTP SIZE.
 
-    Small files (<= 64 KiB) and mutable control/config/manifest files
-    (``Orbitals.ini``, ``param.json``, ``manifest.tsv``) are
-    always uploaded so same-size updates are never skipped.
+    Small files (<= 64 KiB) and the mutable files in ALWAYS_UPLOAD_NAMES
+    are always uploaded, even when their size matches.
     """
     if force or remote_size is None:
         return False
@@ -454,6 +454,12 @@ def _build_full_upload_plan(
         art_path = title_dir / "sce_sys" / art_name
         if art_path.is_file():
             plan.append((art_path, _assert_writable_remote(f"{title_remote}/sce_sys/{art_name}")))
+
+    seed = bundled_pipeline_seed()
+    if seed is not None:
+        seed_dir = f"{title_remote}/Orbitals_nvn"
+        dirs.append(assert_safe_remote(seed_dir))
+        plan.append((seed, _assert_writable_remote(f"{seed_dir}/pipeline_seed.tsv")))
 
     if include_ini:
         ini_path = Path(orbitals_ini) if orbitals_ini is not None else (title_dir / "Orbitals.ini")
