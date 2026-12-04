@@ -404,6 +404,29 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         '{ const char* ps5_sv=getenv("ORBITALS_PS5_SAVE_DIR"); if(ps5_sv && *ps5_sv) snprintf(p,sizeof p,"%s/%s",ps5_sv,kind); else snprintf(p,sizeof p,"%ssave/%s",g_datadir,kind); }',
         1,
     )
+    # Give DeleteDirectory its own nonrecursive handler.
+    delete_directory = r"""case 3: {
+      read_path(c,0,p,sizeof p);
+      const char* entry=p+strspn(p,"/\\");
+      while(*entry=='.' && strcspn(entry,"/\\")==1){
+        ++entry;
+        entry+=strspn(entry,"/\\");
+      }
+      if(!*entry) return RC(2,6031); /* DirectoryNotDeletable: the mount root */
+      host_path(fs,p,hp,sizeof hp);
+      if(rmdir(hp)==0) return 0;
+      if(errno==ENOTEMPTY || errno==EEXIST) return RC(2,8); /* DirectoryNotEmpty */
+      if(errno==ENOENT || errno==ENOTDIR) return FS_NOTFOUND;
+      if(errno==EBUSY) return RC(2,7); /* TargetLocked */
+      if(errno==EPERM || errno==EACCES || errno==EROFS) return RC(2,6400); /* PermissionDenied */
+      return RC(2,5000); /* Unexpected */
+    }
+    case 4: case 13: {"""
+    fs_c, count = re.subn(r"\bcase\s+3\s*:\s*case\s+4\s*:\s*case\s+13\s*:\s*\{",
+                          lambda _: delete_directory, fs_c)
+    if count != 1:
+        raise ValueError(f"Expected one directory deletion handler in svc_fs.c, found {count}")
+    fs_c = '#include <errno.h>\n' + fs_c
     write_if_changed(staged_dir / "svc_fs.c", fs_c)
 
     # 8) shader_proc.c: avoid fork/exec if referenced (check if needed)
