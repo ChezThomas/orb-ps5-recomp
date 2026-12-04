@@ -347,11 +347,20 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         if fs_c.count(original) != 1:
             raise ValueError(f"Unrecognized RomFS cache in svc_fs.c: {original.splitlines()[0]}")
         fs_c = fs_c.replace(original, replacement, 1)
+    read_edits = (
+        ("#define FS_NOTFOUND RC(2,1)", '#define FS_NOTFOUND RC(2,1)\n#include "orbitals_romfs_read.h"'),
+        ("if(off+sz>rtotal)", "if(sz>rtotal-off)"),
+        ("romfs_read(off,GP(a),sz); return 0;", "return romfs_read(off,GP(a),sz);"),
+    )
+    for original, replacement in read_edits:
+        if fs_c.count(original) != 1:
+            raise ValueError(f"Unrecognized RomFS read path in svc_fs.c: {original}")
+        fs_c = fs_c.replace(original, replacement, 1)
     rraw_anchor = "  if(rraw){ pm_lock(&g_romlock); int r=plat_pread(rraw,d,size,off); pm_unlock(&g_romlock); return r<0? -1 : 0; }"
     assert rraw_anchor in fs_c, "svc_fs.c rraw pread anchor missing"
     fs_c = fs_c.replace(
         rraw_anchor,
-        "  if(rraw){ (void)orbitals_vm_back_range((uint64_t)(uintptr_t)d, size, 1); ssize_t r=pread(fileno(rraw),d,size,(off_t)off); return r<0? -1 : 0; }",
+        "  if(rraw){ (void)orbitals_vm_back_range((uint64_t)(uintptr_t)d, size, 1); return romfs_read_exact(fileno(rraw),d,size,off); }",
         1,
     )
     romread_anchor = (
@@ -366,14 +375,18 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     fs_c = fs_c.replace(
         romread_anchor,
         "    RomFileHandle* handle=rom_acquire(f->path);\n"
-        "    int fd=handle? fileno(handle->file) : -1;\n"
+        "    if(!handle){\n"
+        "      int result=(errno==ENOENT || errno==ENOTDIR)? FS_NOTFOUND : RC(2,5000);\n"
+        "      pm_unlock(&g_romlock); return result;\n"
+        "    }\n"
         "    static int tr_bk2=-1; if(tr_bk2<0){ const char* e=getenv(\"SWR_TRACE_BK2\"); tr_bk2= e && *e>='1' && *e<='2' ? *e-'0' : 0; }\n"
         "    pm_unlock(&g_romlock);\n"
         "    u64 t_rd= tr_bk2? plat_ns() : 0;\n"
         "    (void)orbitals_vm_back_range((uint64_t)(uintptr_t)d, n, 1);\n"
-        "    if(fd<0 || pread(fd,d,n,(off_t)(off-f->off))<(ssize_t)n){ memset(d,0,n); }\n"
+        "    int result=romfs_read_exact(fileno(handle->file),d,n,off-f->off);\n"
         "    pm_lock(&g_romlock);\n"
-        "    if(handle) rom_release(handle);",
+        "    rom_release(handle,result!=0);\n"
+        "    if(result){ pm_unlock(&g_romlock); return result; }",
         1,
     )
     fs_c = fs_c.replace(

@@ -78,9 +78,11 @@ static RomFileHandle* rom_acquire(const char* path) {
     }
 }
 
-static void rom_release(RomFileHandle* h) {
+static void rom_release(RomFileHandle* h, int failed) {
+    /* New readers must reopen a failed entry. Existing readers still own the file. */
+    if (failed) h->path = NULL;
     if (--h->readers == 0) {
-        if (rom_open > rom_limit) rom_close(h);
+        if (!h->path || rom_open > rom_limit) rom_close(h);
         if (rom_waiters) pc_broadcast(&rom_idle);
     }
 }
