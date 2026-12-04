@@ -420,6 +420,17 @@ def discover_address_range_chunks(
     return matched
 
 
+def _entry_table_is_complete(path: Path) -> bool:
+    with path.open("rb") as table:
+        header = table.read(8)
+        if len(header) != 8:
+            return False
+        magic, count = struct.unpack("<II", header)
+        size = os.fstat(table.fileno()).st_size
+        # Each entry contributes a 32-bit offset and a 32-bit function index.
+        return magic == ENT_TABLE_MAGIC and count > 0 and size == 8 + count * 8
+
+
 def stage_ps5_module_c(build_dir: Path, game_data: Path) -> tuple[Path, Path]:
     """Offload ENT_OFF/ENT_FN (28.6 MiB .rodata) to ent_table.bin and ENT_ADDR/ENT_PTR (57.1 MiB .bss) to DMEM calloc."""
     mod_src = build_dir / "module.c"
@@ -431,6 +442,7 @@ def stage_ps5_module_c(build_dir: Path, game_data: Path) -> tuple[Path, Path]:
         and ent_bin.is_file()
         and mod_out.stat().st_mtime_ns >= max(mod_src.stat().st_mtime_ns, Path(__file__).stat().st_mtime_ns)
         and ent_bin.stat().st_mtime >= mod_src.stat().st_mtime
+        and _entry_table_is_complete(ent_bin)
     ):
         print(f"[mod] Reusing {mod_out.name} + {ent_bin} ({ent_bin.stat().st_size / (1024*1024):.1f} MiB)")
         return mod_out, ent_bin
