@@ -391,16 +391,29 @@ void backend_list_gamepads(void) {
     }
 }
 
+static int send_rumble(OrbPadSlot *slot, OrbPs5PadVib v, u32 duration_ms, uint64_t now) {
+    int active = v.large_motor || v.small_motor;
+    if (scePadSetVibration(slot->handle, &v) != 0) {
+        /* A rejected stop can leave the motors running. Retry on a later poll. */
+        if (!active && slot->rumble_active) slot->rumble_end_ns = now + 100000000ULL;
+        return 0;
+    }
+    slot->rumble_active = active;
+    slot->rumble_end_ns = active ? now + (uint64_t)(duration_ms ? duration_ms : 100u) * 1000000ULL : 0;
+    return 1;
+}
+
 int backend_rumble(int player, u16 low, u16 high, u32 duration_ms) {
     if (player < 0 || player >= 2) return 0;
-    if (g_slots[player].handle < 0 || !g_slots[player].connected) return 0;
-    OrbPs5PadVib v;
-    v.large_motor = (uint8_t)(low >> 8);
-    v.small_motor = (uint8_t)(high >> 8);
-    (void)scePadSetVibration(g_slots[player].handle, &v);
-    g_slots[player].rumble_active = (v.large_motor || v.small_motor) ? 1 : 0;
-    g_slots[player].rumble_end_ns = mono_ns() + (uint64_t)(duration_ms ? duration_ms : 100u) * 1000000ULL;
-    return 1;
+    OrbPadSlot *slot = &g_slots[player];
+    if (slot->handle < 0 || !slot->connected) return 0;
+    OrbPs5PadVib v = {(uint8_t)(low >> 8), (uint8_t)(high >> 8)};
+    return send_rumble(slot, v, duration_ms, mono_ns());
+}
+
+static void expire_rumble(OrbPadSlot *slot, uint64_t now) {
+    if (slot->rumble_active && now >= slot->rumble_end_ns)
+        send_rumble(slot, (OrbPs5PadVib){0, 0}, 0, now);
 }
 
 void video_poll(void) {
@@ -433,11 +446,7 @@ void video_poll(void) {
                 ps.rx = axis_u8_to_s16(d.rx, 0);
                 ps.ry = axis_u8_to_s16(d.ry, 1);
 
-                if (g_slots[s].rumble_active && now >= g_slots[s].rumble_end_ns) {
-                    OrbPs5PadVib z = {0, 0};
-                    (void)scePadSetVibration(g_slots[s].handle, &z);
-                    g_slots[s].rumble_active = 0;
-                }
+                expire_rumble(&g_slots[s], now);
 
                 if (orbitals_gyro_wanted() && g_slots[s].motion_on) {
                     PadMotion m;
