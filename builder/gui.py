@@ -1560,12 +1560,12 @@ def _build_qt_classes() -> Any:
             if not cover_txt or not Path(cover_txt).is_file():
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_art"])
                 return
-            title_dir, _ = self._bundle_paths()
-            sce_sys = title_dir / "sce_sys"
-            sce_sys.mkdir(parents=True, exist_ok=True)
-            logo_txt = self.logo_edit.text().strip()
-            logo_path = Path(logo_txt) if logo_txt and Path(logo_txt).is_file() else None
             try:
+                title_dir, _ = self._bundle_paths()
+                sce_sys = title_dir / "sce_sys"
+                sce_sys.mkdir(parents=True, exist_ok=True)
+                logo_txt = self.logo_edit.text().strip()
+                logo_path = Path(logo_txt) if logo_txt and Path(logo_txt).is_file() else None
                 opts = ArtworkOptions(cover_image=Path(cover_txt), logo_image=logo_path)
                 generate_orbitals_artwork(sce_sys, options=opts)
                 generate_ps5_home_dds(sce_sys, options=opts)
