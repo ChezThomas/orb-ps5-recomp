@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+def test_watchdog_fps_accounts_for_delayed_polls_and_profiling(tmp_path):
+    cc = shutil.which("cc")
+    if os.name != "posix" or cc is None:
+        pytest.skip("a POSIX host C compiler is required")
+
+    source = tmp_path / "watchdog.c"
+    source.write_text(r"""
+#include <setjmp.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int reports, profiles;
+static uint64_t elapsed_ms;
+static jmp_buf done;
+
+static int flag_present(const char *path, int mode) {
+    return reports == 1 && !profiles && strstr(path, "/prof.flag") ? 0 : -1;
+}
+static int remove_flag(const char *path) { return 0; }
+#define access flag_present
+#define unlink remove_flag
+#include "orbitals_watchdog_ps5.c"
+
+void dm_gfx_shot_at(const char *path) {}
+uint64_t plat_now_ns(void) { return (elapsed_ms + 1000) * 1000000; }
+
+static void advance(unsigned ms) {
+    elapsed_ms += ms;
+    orbitals_ps5_watchdog_note_frame(3000 + elapsed_ms * 60 / 1000);
+}
+int32_t sceKernelUsleep(uint32_t us) {
+    if (us != 100000) abort();
+    advance(150);  /* Simulate a delayed 100 ms poll. */
+    return 0;
+}
+void orbitals_ps5_sample_hot_chunks(const char *path, int ms) {
+    if (++profiles != 1 || ms != 12000) abort();
+    advance(ms);
+}
+int orbitals_mem_query_arena(OrbitalsPs5Arena *ar) {
+    *ar = (OrbitalsPs5Arena){0};
+    return 1;
+}
+void orbitals_ps5_klog(const char *message) {
+    unsigned long long frames;
+    double fps;
+    if (sscanf(message, "[orbitals-ps5] telemetry frames=%llu fps=%lf", &frames, &fps) == 2) {
+        printf("%llu %.1f\n", frames, fps);
+        if (++reports == 2) longjmp(done, 1);
+    }
+}
+int main(void) {
+    advance(0);  /* Frames presented before the watchdog started. */
+    if (!setjmp(done)) watchdog_main(NULL);
+    return profiles != 1;
+}
+""", encoding="utf-8")
+    binary = tmp_path / "watchdog"
+    ps5 = Path(__file__).resolve().parents[1] / "ps5"
+    subprocess.run([cc, "-std=c11", "-fshort-wchar", "-pthread", "-I", ps5, source, "-o", binary], check=True)
+    lines = subprocess.check_output([binary], text=True, timeout=5).splitlines()
+    first, second = (line.split() for line in lines)
+    assert int(second[0]) - int(first[0]) >= 12 * 60
+    assert [float(first[1]), float(second[1])] == [60.0, 60.0]
