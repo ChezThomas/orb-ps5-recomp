@@ -261,6 +261,9 @@ def run_full_build(
     logo_image: Path | None = None,
     resolution: str = "1080",
     ue_fps: int = 30,
+    framegen: bool = True,
+    accept_bottom: bool = True,
+    game_language: int | None = None,
     jobs: int = 8,
     artwork_options: ArtworkOptions | None = None,
     lang: str = "en",
@@ -363,7 +366,13 @@ def run_full_build(
         resolution,
         "--ue-fps",
         str(ue_fps),
+        "--framegen",
+        str(int(framegen)),
+        "--accept-bottom",
+        str(int(accept_bottom)),
     ]
+    if game_language is not None:
+        asset_cmd += ["--game-language", str(game_language)]
     cov = cover_image or (artwork_options.cover_image if artwork_options else None)
     log = logo_image or (artwork_options.logo_image if artwork_options else None)
     if cov:
