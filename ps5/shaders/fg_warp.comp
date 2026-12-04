@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 /*
  * orbitals-ps5-recomp — Native PS5 Vulkan FrameGen Pass 3:
  * Full-res 1920x1080 bidirectional motion-compensated frame synthesis (alpha=0.5)
@@ -6,11 +7,6 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 layout(local_size_x = 16, local_size_y = 16) in;
-
-layout(set = 0, binding = 0, std430) readonly buffer SadBuf {
-    uint sad_sum;
-    uint tile_count;
-} u_sad;
 
 layout(set = 0, binding = 1) uniform sampler2D u_hist_curr;
 layout(set = 0, binding = 2) uniform sampler2D u_hist_prev;
@@ -28,6 +24,8 @@ layout(push_constant) uniform PC {
     float pad0;
 } pc;
 
+#include "fg_scene_cut.glsl"
+
 void main() {
     uvec2 gid = gl_GlobalInvocationID.xy;
     if (gid.x >= pc.full_w || gid.y >= pc.full_h) return;
@@ -41,9 +39,7 @@ void main() {
     }
 
     /* Scene-cut bypass: mean luma diff across 480x270 > cut_thresh -> emit real curr frame cleanly */
-    float pixels = max(float(pc.low_w * pc.low_h), 1.0);
-    float mean_diff = float(u_sad.sad_sum) / (pixels * 255.0);
-    if (mean_diff > pc.cut_thresh) {
+    if (is_scene_cut()) {
         imageStore(u_mid_out, ivec2(gid), curr_raw);
         return;
     }
