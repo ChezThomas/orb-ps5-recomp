@@ -145,7 +145,10 @@ def build_builtin_shaders(nvn_dir: Path, out_dir: Path) -> None:
             continue
         fg_var = fg_name.replace(".", "_")
         fg_out = out_dir / f"{fg_var}.h"
-        if not fg_out.is_file() or fg_out.stat().st_mtime < fg_src.stat().st_mtime:
+        inputs = [fg_src]
+        if fg_name in ("fg_flow.comp", "fg_warp.comp"):
+            inputs.append(fg_shader_dir / "fg_scene_cut.glsl")
+        if not fg_out.is_file() or fg_out.stat().st_mtime < max(p.stat().st_mtime for p in inputs):
             r = subprocess.run(
                 [glslang, "-V", "--target-env", "vulkan1.3", "--vn", f"{fg_var}_spv", "-o", str(fg_out), str(fg_src)],
                 capture_output=True,
