@@ -26,7 +26,7 @@ from builder.ftp_deploy import (
     deploy_ffpkg,
     deploy_full_title,
 )
-from builder.game_source import locate_extracted_dump, resolve_game_source
+from builder.game_source import resolve_game_source
 
 UPSTREAM_ROOT = PROJECT_ROOT / "third_party" / "upstream"
 SDK_DIR = PROJECT_ROOT / "third_party" / "ps5-sdk"
@@ -433,15 +433,11 @@ def deploy_title_from_input(
 ) -> DeployResult:
     game_dir = None
     if game_input is not None:
-        source = game_input.expanduser()
-        if source.is_dir() and ((source / "exefs").is_dir() or (source / "ent_table.bin").is_file()):
-            # A loose upload may contain only part of ExeFS or the entry table.
-            game_dir = locate_extracted_dump(source) or source
-        else:
-            work_root = title_dir.parent / "_work" if is_appimage_mode() else PROJECT_ROOT / "build"
-            game_dir = resolve_game_source(
-                source, work_dir=work_root / "game_data", upstream_root=resolve_upstream_root()
-            )
+        work_root = title_dir.parent / "_work" if is_appimage_mode() else PROJECT_ROOT / "build"
+        game_dir = resolve_game_source(
+            game_input, work_dir=work_root / "game_data", upstream_root=resolve_upstream_root(),
+            allow_partial_upload=True,
+        )
     return deploy_full_title(host, port, title_dir, game_dir=game_dir, **options)
 
 
