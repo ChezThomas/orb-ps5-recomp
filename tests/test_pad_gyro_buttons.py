@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.build_orbitals_ps5 import DEFAULT_UPSTREAM, stage_runtime_sources
+
 
 @pytest.fixture(scope="module")
 def poll_gyro(tmp_path_factory):
@@ -14,6 +16,7 @@ def poll_gyro(tmp_path_factory):
         pytest.skip("a macOS or Linux C compiler is required")
     root = Path(__file__).resolve().parents[1]
     build = tmp_path_factory.mktemp("gyro")
+    staged = stage_runtime_sources(DEFAULT_UPSTREAM, build / "staged")
     source = build / "controller.c"
     source.write_text(r"""
 #include <time.h>
@@ -29,12 +32,15 @@ static int pad_clock(clockid_t id, struct timespec *ts) {
 #include "orbitals_backend_ps5.c"
 #undef clock_gettime
 
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+
 PadState g_pad, g_pad2;
 int g_pad1_connected, g_pad2_connected;
 volatile int g_quit;
 char g_datadir[1024];
 static uint32_t buttons[2];
 static int missing_p1;
+static uint8_t connection_count[2];
 u64 plat_ns(void) { return tick; }
 int plat_mkdir(const char *p) { return 0; }
 void ini_set(const char *k, const char *v) {}
@@ -60,6 +66,7 @@ int32_t scePadSetVibration(int32_t h, const void *v) { return 0; }
 int32_t scePadReadState(int32_t h, void *data) {
     if (h == 1 && missing_p1) return -1;
     OrbPs5PadData *d = data;
+    d->connected_count = connection_count[h-1];
     d->connected = 1; d->buttons = buttons[h-1];
     d->lx = d->ly = d->rx = d->ry = 128;
     d->angular_velocity.x = 1.f; d->acceleration.y = 1.f;
@@ -112,7 +119,118 @@ static int check_menu(const char *delivery, const char *opening) {
     }
     return pending(0) <= 0 || pending(1) <= 0;
 }
+static void check_menu_toggle(const char *button, int opener, int initially_off) {
+    const uint32_t chord = PS5_BTN_L3 | PS5_BTN_R3;
+    uint32_t press = !strcmp(button, "l3") ? PS5_BTN_L3 :
+                     !strcmp(button, "r3") ? PS5_BTN_R3 : PS5_BTN_TOUCHPAD;
+    orbitals_input_ini("gyro", "always");
+    orbitals_input_ini("gyro_delivery", "latest");
+    orbitals_input_ini("gyro_button", button);
+    orbitals_input_ini("gyro_button_mode", "toggle");
+    step(0, 0);
+    if (initially_off) { step(press, 0); step(0, 0); }
+    orbitals_hud_cycle_mode();
+    orbitals_hud_cycle_mode();
+
+    step(opener == 1 ? chord : 0, opener == 2 ? chord : 0);
+    CHECK(orbitals_hud_menu_open() && P[0].toggled_off == initially_off && !P[1].toggled_off);
+    step(0, 0);
+    step(press, press);  /* only P2's gameplay press should toggle */
+    CHECK(!pending(0) && P[0].toggled_off == initially_off && P[1].toggled_off);
+    missing_p1 = 1;
+    step(press, 0);
+    missing_p1 = 0;
+    for (int i = 0; i < 30; ++i) step(press, 0);
+
+    if (opener == 1) {
+        step(press | PS5_BTN_CIRCLE, 0);  /* held from inside the deck */
+    } else {
+        step(0, 0);
+        step(press, chord);  /* fresh P1 press on the poll that closes the deck */
+    }
+    CHECK(!orbitals_hud_menu_open() && !g_pad.buttons && !pending(0));
+    step(press, 0);
+    CHECK(P[0].toggled_off == initially_off && P[1].toggled_off);
+    CHECK((pending(0) > 0) == !initially_off);
+    step(0, 0);
+    step(press, press);
+    CHECK(P[0].toggled_off != initially_off && !P[1].toggled_off);
+}
+static void check_staggered_chord(int opener, int bound_first, int initially_off) {
+    orbitals_input_ini("gyro", "always");
+    orbitals_input_ini("gyro_button", "l3");
+    orbitals_input_ini("gyro_button_mode", "toggle");
+    step(0, 0);
+    uint32_t first = bound_first ? PS5_BTN_L3 : PS5_BTN_R3;
+    uint32_t chord = PS5_BTN_L3 | PS5_BTN_R3;
+    int slot = opener - 1;
+    if (initially_off) {
+        step(slot ? 0 : PS5_BTN_L3, slot ? PS5_BTN_L3 : 0);
+        step(0, 0);
+    }
+    orbitals_hud_cycle_mode();
+    orbitals_hud_cycle_mode();
+    step(slot ? 0 : first, slot ? first : 0);
+    CHECK(P[slot].toggled_off == (initially_off ^ bound_first));
+    step(slot ? 0 : chord, slot ? chord : 0);
+    CHECK(orbitals_hud_menu_open() && P[slot].toggled_off == initially_off);
+    for (int i = 0; i < 10; ++i) step(slot ? 0 : PS5_BTN_L3, slot ? PS5_BTN_L3 : 0);
+    step(PS5_BTN_CIRCLE | (slot ? 0 : PS5_BTN_L3), slot ? PS5_BTN_L3 : 0);
+    CHECK(!orbitals_hud_menu_open() && P[slot].toggled_off == initially_off);
+    step(0, 0);
+    step(slot ? 0 : PS5_BTN_L3, slot ? PS5_BTN_L3 : 0);
+    CHECK(P[slot].toggled_off != initially_off);
+}
+static void check_chord_policy(int pause, int accepted) {
+    const uint32_t chord = PS5_BTN_L3 | PS5_BTN_R3;
+    orbitals_input_ini("gyro", "always");
+    orbitals_input_ini("gyro_button", "r3");
+    orbitals_input_ini("gyro_button_mode", pause ? "pause" : "toggle");
+    poll(0, 0); poll(0, 0);
+    poll(0, chord);  /* OFF -> MINI, starts the HUD debounce window */
+    poll(0, 0);
+    if (accepted)
+        for (int i = 0; i < 26; ++i) poll(0, 0);
+    poll(PS5_BTN_R3, 0);
+    CHECK(Acc[0].pitch == 0 && P[0].toggled_off == !pause);
+    poll(chord, 0);
+    CHECK(orbitals_hud_get_mode() == (accepted ? ORB_HUD_COMPACT : ORB_HUD_MINI));
+    CHECK(P[0].toggled_off == (!pause && !accepted));
+    if (pause) CHECK(Acc[0].pitch == 0);
+    poll(0, 0);
+    CHECK((Acc[0].pitch > 0) == (pause || accepted));
+}
+static void check_replacement(void) {
+    orbitals_input_ini("gyro", "always");
+    orbitals_input_ini("gyro_button_mode", "toggle");
+    step(0, 0);
+    orbitals_hud_cycle_mode();
+    orbitals_hud_cycle_mode();
+    step(PS5_BTN_TOUCHPAD, PS5_BTN_L3 | PS5_BTN_R3);
+    for (int i = 0; i < 10; ++i) step(PS5_BTN_TOUCHPAD, 0);
+    step(PS5_BTN_TOUCHPAD | PS5_BTN_CIRCLE, 0);
+    CHECK(!orbitals_hud_menu_open() && !P[0].toggled_off);
+    ++connection_count[0];
+    step(PS5_BTN_TOUCHPAD, 0);
+    CHECK(P[0].toggled_off);
+}
 int main(int argc, char **argv) {
+    if (argc == 4 && !strcmp(argv[1], "policy")) {
+        check_chord_policy(atoi(argv[2]), atoi(argv[3]));
+        return 0;
+    }
+    if (argc == 5 && !strcmp(argv[1], "staggered")) {
+        check_staggered_chord(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "replacement")) {
+        check_replacement();
+        return 0;
+    }
+    if (argc == 5 && !strcmp(argv[1], "menu-toggle")) {
+        check_menu_toggle(argv[2], atoi(argv[3]), atoi(argv[4]));
+        return 0;
+    }
     if (argc == 4 && !strcmp(argv[1], "menu")) return check_menu(argv[2], argv[3]);
     if (argc != 3) return 9;
     uint32_t b = (uint32_t)strtoul(argv[1], NULL, 0);
@@ -135,7 +253,7 @@ int main(int argc, char **argv) {
     strip = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
     subprocess.run([
         cc, "-std=gnu11", "-O2", "-fshort-wchar", "-ffunction-sections", "-fdata-sections", strip,
-        "-I", str(root / "third_party" / "upstream" / "runtime"), "-I", str(root / "ps5"),
+        "-I", str(staged), "-I", str(root / "third_party" / "upstream" / "runtime"), "-I", str(root / "ps5"),
         str(source), "-lm", "-o", str(binary),
     ], check=True)
     return binary
@@ -150,3 +268,30 @@ def test_dualsense_gyro_pause_and_toggle(poll_gyro, button, mask):
 @pytest.mark.parametrize("opening", ["connected", "missing", "held", "released"])
 def test_control_deck_blocks_player_one_gyro(poll_gyro, tmp_path, delivery, opening):
     subprocess.run([poll_gyro, "menu", delivery, opening], cwd=tmp_path, check=True, timeout=5)
+
+
+@pytest.mark.parametrize("button", ["touchpad", "l3", "r3"])
+@pytest.mark.parametrize("opener", [1, 2])
+@pytest.mark.parametrize("initially_off", [False, True])
+def test_control_deck_preserves_gyro_toggle(poll_gyro, tmp_path, button, opener, initially_off):
+    subprocess.run([poll_gyro, "menu-toggle", button, str(opener), str(int(initially_off))],
+                   cwd=tmp_path, check=True, timeout=5)
+
+
+def test_replacement_pad_can_use_a_button_captured_from_previous_pad(poll_gyro, tmp_path):
+    subprocess.run([poll_gyro, "replacement"], cwd=tmp_path, check=True, timeout=5)
+
+
+@pytest.mark.parametrize("opener", [1, 2])
+@pytest.mark.parametrize("bound_first", [False, True])
+@pytest.mark.parametrize("initially_off", [False, True])
+def test_staggered_chord_restores_toggle(poll_gyro, tmp_path, opener, bound_first, initially_off):
+    subprocess.run([poll_gyro, "staggered", str(opener), str(int(bound_first)), str(int(initially_off))],
+                   cwd=tmp_path, check=True, timeout=5)
+
+
+@pytest.mark.parametrize("pause", [False, True])
+@pytest.mark.parametrize("accepted", [False, True])
+def test_gyro_stick_respects_hud_debounce_and_pause_mode(poll_gyro, tmp_path, pause, accepted):
+    subprocess.run([poll_gyro, "policy", str(int(pause)), str(int(accepted))],
+                   cwd=tmp_path, check=True, timeout=5)

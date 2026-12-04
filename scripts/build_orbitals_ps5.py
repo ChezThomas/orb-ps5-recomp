@@ -324,6 +324,26 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     )
     write_if_changed(staged_dir / "audio.c", audio_c)
 
+    # A stick click takes effect immediately. If its partner completes a HUD chord,
+    # restore the previous toggle and consume both sticks until release.
+    input_c = (rt / "orbitals_input.c").read_text(encoding="utf-8")
+    button_edge = "  if(held && !g->button_was){ g->button_t0=now;"
+    if button_edge in input_c:
+        input_c = '#include "orbitals_hud_ps5.h"\n' + input_c.replace(button_edge, """\
+  static int pending_stick_toggle[SLOTS];
+  int stick = G.button == 7 || G.button == 8;
+  if (!held || !g->button_was) pending_stick_toggle[s] = 0;
+  if (stick && orbitals_hud_took_stick_chord(s)) {
+    if (pending_stick_toggle[s] == G.button) g->toggled_off = !g->toggled_off;
+    pending_stick_toggle[s] = 0;
+    g->button_t0 = 0;
+    g->button_was = held;
+  } else if (stick && held && !g->button_was && G.button_toggle) {
+    pending_stick_toggle[s] = G.button;
+  }
+""" + button_edge, 1)
+    write_if_changed(staged_dir / "orbitals_input.c", input_c)
+
     # 4) main.c: share swr_interp_entry with statically linked module.c & wire swr_dynamic_calls statically
     main_c = (rt / "main.c").read_text(encoding="utf-8")
     assert '{"audio_slowdown","1",' in main_c, "main.c audio_slowdown INI default anchor missing"
