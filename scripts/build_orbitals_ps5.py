@@ -362,6 +362,7 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     qsort(idx,m,sizeof(char*),cmpname);
     for(int k=0;k<m;k++){ int i=0; while(names[i]!=idx[k]) i++;
 """
+    assert scan_sort in fs_c, "svc_fs.c scan_sort anchor missing"
     fs_c = fs_c.replace(scan_sort, """    /* cmpname compares the first char * in each record. */
     typedef struct { char *name; int index; } ScanEntry;
     ScanEntry *idx=malloc(sizeof(*idx)*(n?n:1)); int m=0;
