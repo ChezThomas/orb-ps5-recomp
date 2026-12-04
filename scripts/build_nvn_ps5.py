@@ -564,12 +564,16 @@ static int nxs_pack_load(ent *e) {
         else hi = mid;
     }
     if (!hit || hit->spv_len < 20 || (hit->spv_len & 3) || !hit->json_len) return 0;
-    char *s = (char *)malloc(hit->spv_len);
-    char *j = (char *)malloc(hit->json_len + 1);
-    if (!s || !j) { free(s); free(j); return 0; }
-    if ((size_t)pread(g_pack_fd, s, hit->spv_len, (off_t)hit->spv_off) != hit->spv_len ||
-        (size_t)pread(g_pack_fd, j, hit->json_len, (off_t)hit->json_off) != hit->json_len) {
-        free(s); free(j); return 0;
+    size_t pair_size = (size_t)hit->spv_len + hit->json_len;
+    char *s = (char *)malloc(pair_size + 1);
+    if (!s) return 0;
+    char *j = s + hit->spv_len;
+    /* The pack writer places reflection immediately after the SPIR-V. */
+    int adjacent = hit->json_off >= hit->spv_off && hit->json_off - hit->spv_off == hit->spv_len;
+    size_t first_size = adjacent ? pair_size : hit->spv_len;
+    if ((size_t)pread(g_pack_fd, s, first_size, (off_t)hit->spv_off) != first_size ||
+        (!adjacent && (size_t)pread(g_pack_fd, j, hit->json_len, (off_t)hit->json_off) != hit->json_len)) {
+        free(s); return 0;
     }
     j[hit->json_len] = 0;
     e->sh = (nxs_shader){{0}, (const uint8_t *)s, hit->spv_len, j, hit->json_len};
