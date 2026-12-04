@@ -39,11 +39,15 @@ def is_appimage_mode() -> bool:
 
 
 def _build_work_root(title_dir: Path) -> Path:
-    return title_dir.parent / "_work" if is_appimage_mode() else PROJECT_ROOT / "build"
+    if is_appimage_mode() or os.environ.get("ORBITALS_DESKTOP_OUTPUT"):
+        return title_dir.parent / "_work"
+    return PROJECT_ROOT / "build"
 
 
 def default_title_dir() -> Path:
     """Return mutable default PPSA99201 output directory (writable path in AppImage mode)."""
+    if desktop_output := os.environ.get("ORBITALS_DESKTOP_OUTPUT"):
+        return Path(desktop_output) / TITLE_ID
     if is_appimage_mode():
         cwd = Path.cwd()
         if str(cwd).startswith("/tmp/.mount_") or not os.access(cwd, os.W_OK):
@@ -56,6 +60,8 @@ def default_title_dir() -> Path:
 
 def default_shaders_dir() -> Path:
     """Return mutable default PS5 shader cache directory (cwd in AppImage mode)."""
+    if desktop_output := os.environ.get("ORBITALS_DESKTOP_OUTPUT"):
+        return Path(desktop_output) / "shader_cache"
     if is_appimage_mode():
         cwd = Path.cwd()
         if str(cwd).startswith("/tmp/.mount_") or not os.access(cwd, os.W_OK):
@@ -76,6 +82,17 @@ def _is_valid_sdk(sdk_dir: Path) -> bool:
             "tools/bin/ps5-native-tool",
         )
     )
+
+
+def _linux_sdk_on_other_host(sdk_dir: Path) -> bool:
+    """Identify the Linux kit before attempting to execute its compiler on a desktop host."""
+    if sys.platform not in ("darwin", "win32"):
+        return False
+    try:
+        with (sdk_dir / "tools/bin/clang").open("rb") as compiler:
+            return compiler.read(4) == b"\x7fELF"
+    except OSError:
+        return False
 
 
 def _is_valid_upstream(upstream_root: Path) -> bool:
@@ -129,7 +146,7 @@ def resolve_upstream_root() -> Path:
 MESSAGES: dict[str, dict[str, str]] = {
     "en": {
         "check_header": f"PS5OrbitalsBuilder v{__version__} ({TITLE_ID}) — Readiness Check",
-        "sdk": "PS5 SDK (third_party/ps5-sdk)",
+        "sdk": "PS5 homebrew SDK",
         "upstream": "Upstream OrbitalsPCRecomp",
         "caps": "Locked Vulkan caps (docs/ps5_vk_caps.json)",
         "runtime": "Static PS5 runtime (liborbitals_rt_ps5.a)",
@@ -146,7 +163,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "available": "AVAILABLE",
         "layout_header": f"PS5 Target Layout ({TITLE_ID}):",
         "need_game_dir": "ERROR: --game-dir (or ORBITALS_GAME_DIR env var) is required for --build.",
-        "need_sdk_env": "ERROR: Valid PS5 SDK not found at {path}. Set ORBITALS_PS5_SDK_SRC.",
+        "linux_sdk": "This SDK contains a Linux compiler. Run this build on Linux x86-64 or select a kit built for this host.",
+        "need_sdk_env": "ERROR: Valid PS5 SDK not found at {path}. Select the SDK folder in Build & Shaders or set ORBITALS_PS5_SDK_SRC.",
         "need_upstream_env": "ERROR: Valid OrbitalsPCRecomp repo not found at {path}. Set ORBITALS_UPSTREAM_SRC.",
         "build_done": "Build + artwork + Orbitals.ini completed:",
         "deploy_done": "Deploy summary",
@@ -154,7 +172,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "es": {
         "check_header": f"PS5OrbitalsBuilder v{__version__} ({TITLE_ID}) — Verificación de Entorno",
-        "sdk": "SDK de PS5 (third_party/ps5-sdk)",
+        "sdk": "SDK de PS5",
         "upstream": "Repositorio base OrbitalsPCRecomp",
         "caps": "Capacidades Vulkan bloqueadas (docs/ps5_vk_caps.json)",
         "runtime": "Runtime estático PS5 (liborbitals_rt_ps5.a)",
@@ -171,7 +189,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "available": "DISPONIBLE",
         "layout_header": f"Estructura de Rutas en PS5 ({TITLE_ID}):",
         "need_game_dir": "ERROR: --game-dir (o ORBITALS_GAME_DIR) es obligatorio para --build.",
-        "need_sdk_env": "ERROR: No se encontró un SDK de PS5 válido en {path}. Define ORBITALS_PS5_SDK_SRC.",
+        "linux_sdk": "Este SDK contiene un compilador de Linux. Compila en Linux x86-64 o elige un SDK para este sistema.",
+        "need_sdk_env": "ERROR: No se encontró un SDK de PS5 válido en {path}. Elige la carpeta del SDK en Compilar y shaders o define ORBITALS_PS5_SDK_SRC.",
         "need_upstream_env": "ERROR: No se encontró OrbitalsPCRecomp válido en {path}. Define ORBITALS_UPSTREAM_SRC.",
         "build_done": "Compilación + arte + Orbitals.ini completados:",
         "deploy_done": "Resumen de despliegue",
@@ -184,15 +203,20 @@ def _file_status(path: Path) -> dict[str, Any]:
     return {"ok": path.is_file(), "path": str(path)}
 
 
-def collect_readiness(title_dir: Path | None = None, shader_cache_dir: Path | None = None) -> dict[str, Any]:
+def collect_readiness(
+    title_dir: Path | None = None, shader_cache_dir: Path | None = None, *, sdk_dir: Path | None = None
+) -> dict[str, Any]:
     title_dir = title_dir or default_title_dir()
     shader_cache_dir = shader_cache_dir or default_shaders_dir()
     shader_pack = shader_cache_dir if shader_cache_dir.is_file() else shader_cache_dir / "orbitals_shaders.pack"
     work_root = _build_work_root(title_dir)
-    sdk_dir = resolve_sdk_dir()
+    sdk_dir = sdk_dir or resolve_sdk_dir()
     upstream_root = resolve_upstream_root()
+    sdk_status = {"ok": _is_valid_sdk(sdk_dir), "path": str(sdk_dir)}
+    if _linux_sdk_on_other_host(sdk_dir):
+        sdk_status.update(ok=False, reason="linux_sdk")
     return {
-        "sdk": {"ok": _is_valid_sdk(sdk_dir), "path": str(sdk_dir)},
+        "sdk": sdk_status,
         "upstream": {"ok": _is_valid_upstream(upstream_root), "path": str(upstream_root)},
         "caps": _file_status(CAPS_PATH),
         "runtime": _file_status(work_root / "runtime_ps5" / "liborbitals_rt_ps5.a"),
@@ -216,7 +240,8 @@ def format_readiness(status: dict[str, Any], lang: str = "en") -> str:
             tag = msg["available"] if info["ok"] else msg["missing"]
         else:
             tag = msg["ready"] if info["ok"] else msg["missing"]
-        lines.append(f"  [{tag:12s}] {msg[key]}")
+        label = msg.get(info.get("reason"), msg[key])
+        lines.append(f"  [{tag:12s}] {label}")
     return "\n".join(lines)
 
 
@@ -252,6 +277,7 @@ def format_ps5_layout(lang: str = "en") -> str:
 
 def run_full_build(
     *,
+    sdk_dir: Path | None = None,
     game_dir: Path | None = None,
     game_input: Path | None = None,
     title_dir: Path = DEFAULT_TITLE_DIR,
@@ -273,10 +299,12 @@ def run_full_build(
     """Run full Orbitals PS5-Port pipeline: extract -> code (-Os + AOT hints) -> nvn -> link -> assets -> shaders."""
     msg = MESSAGES["es" if lang == "es" else "en"]
     emit = progress_cb or (lambda _pct, _txt: None)
-    sdk_dir = resolve_sdk_dir()
+    sdk_dir = sdk_dir or resolve_sdk_dir()
     upstream_root = resolve_upstream_root()
     if not _is_valid_sdk(sdk_dir):
         raise RuntimeError(msg["need_sdk_env"].format(path=sdk_dir))
+    if _linux_sdk_on_other_host(sdk_dir):
+        raise RuntimeError(msg["linux_sdk"])
     if not _is_valid_upstream(upstream_root):
         raise RuntimeError(msg["need_upstream_env"].format(path=upstream_root))
 
@@ -466,7 +494,7 @@ def deploy_title_from_input(
 ) -> DeployResult:
     game_dir = None
     if game_input is not None:
-        work_root = title_dir.parent / "_work" if is_appimage_mode() else PROJECT_ROOT / "build"
+        work_root = _build_work_root(title_dir)
         game_dir = resolve_game_source(
             game_input, work_dir=work_root / "game_data", upstream_root=resolve_upstream_root(),
             allow_partial_upload=True,
@@ -485,7 +513,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--show-layout", action="store_true", help="Print on-console PS5 paths.")
     p.add_argument("--build", action="store_true", help="Run full Orbitals PS5 build + artwork + Orbitals.ini.")
     p.add_argument("--artwork-only", action="store_true", help="Generate icon0.png + 4K BC7 pic0/pic1.dds only.")
-    p.add_argument("--game-dir", type=Path, default=None, help="Game dump folder or .nup/.xci/.nsp archive.")
+    p.add_argument("--game-dir", type=Path, default=None, help="Decrypted .nup or extracted folder containing exefs/ and romfs/.")
     p.add_argument("--title-dir", type=Path, default=default_title_dir(), help="Output PPSA99201 directory.")
     p.add_argument("--resolution", choices=("1080", "1440", "2160"), default="1080")
     p.add_argument("--ue-fps", type=int, default=60)

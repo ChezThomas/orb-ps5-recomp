@@ -65,3 +65,87 @@ def test_verify_kit_follows_gui_output_selection(tmp_path, monkeypatch):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_installed_desktop_uses_writable_output(tmp_path, monkeypatch):
+    output = tmp_path / "User Data"
+    monkeypatch.setenv("ORBITALS_DESKTOP_OUTPUT", str(output))
+    monkeypatch.delenv("ORBITALS_APPIMAGE_ROOT", raising=False)
+    assert cli.default_title_dir() == output / TITLE_ID
+    assert cli.default_shaders_dir() == output / "shader_cache"
+    selected = tmp_path / "External Drive" / TITLE_ID
+    assert cli._build_work_root(selected) == selected.parent / "_work"
+    report = cli.collect_readiness(selected)
+    assert report["code"]["path"] == str(selected.parent / "_work/game_obj_ps5/liborbitals_code_ps5.a")
+
+
+@pytest.mark.parametrize("host", ["linux", "darwin", "win32"])
+def test_linux_compiler_matches_host_before_extracting(host, tmp_path, monkeypatch):
+    kit = tmp_path / "My SDK"
+    for filename in ("kit/kit.json", "tools/bin/clang", "tools/bin/ld.lld", "tools/bin/ps5-native-tool"):
+        item = kit / filename
+        item.parent.mkdir(parents=True, exist_ok=True)
+        item.write_bytes(b"\x7fELF")
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform=host))
+    status = cli.collect_readiness(sdk_dir=kit)
+    assert status["sdk"]["path"] == str(kit)
+    assert status["sdk"]["ok"] == (host == "linux")
+    if host != "linux":
+        assert "Linux" in cli.format_readiness(status, "es")
+        with pytest.raises(RuntimeError, match="Linux compiler"):
+            cli.run_full_build(sdk_dir=kit, game_dir=tmp_path / "missing", title_dir=tmp_path / "out")
+
+
+def test_offline_startup_sdk_picker_and_small_window(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.delenv("ORBITALS_PS5_SDK_SRC", raising=False)
+    qt = pytest.importorskip("PyQt6.QtWidgets")
+    core = pytest.importorskip("PyQt6.QtCore")
+    from builder import gui
+
+    app = qt.QApplication.instance() or qt.QApplication([])
+    settings = core.QSettings(str(tmp_path / "builder.ini"), core.QSettings.Format.IniFormat)
+    original_settings = core.QSettings
+    monkeypatch.setattr(core, "QSettings", lambda *args: settings)
+    cls = gui._get_window_cls()
+    monkeypatch.setattr(core, "QSettings", original_settings)
+    dialogs = []
+    monkeypatch.setattr(cls, "_open_connect_dialog", lambda self: dialogs.append("connect"))
+    sdk = tmp_path / "SDK folder"
+    sdk.mkdir()
+    monkeypatch.setattr(qt.QFileDialog, "getExistingDirectory", lambda *args: str(sdk))
+    monkeypatch.setattr(cls, "screen", lambda self: None)
+    monkeypatch.setattr(qt.QApplication, "primaryScreen", lambda: None)
+    window = cls()
+    assert window.size() == core.QSize(1024, 680)
+    try:
+        window.show()
+        window.resize(800, 550)
+        loop = core.QEventLoop()
+        core.QTimer.singleShot(240, loop.quit)
+        loop.exec()
+        assert dialogs == []
+        assert window.action_bar.direction() == qt.QBoxLayout.Direction.TopToBottom
+        window.btn_sdk.click()
+        assert window._selected_sdk() == sdk
+        assert settings.value("sdkDirectory") == str(sdk)
+        captured = []
+
+        def check(*paths, sdk_dir):
+            captured.append(sdk_dir)
+            return cli.collect_readiness(*paths, sdk_dir=sdk_dir)
+
+        monkeypatch.setattr(gui, "collect_readiness", check)
+        window.btn_verify.click()
+        assert captured == [sdk]
+        window.resize(1280, 780)
+        app.processEvents()
+        assert window.action_bar.direction() == qt.QBoxLayout.Direction.LeftToRight
+        reopened = cls()
+        assert reopened._selected_sdk() == sdk
+        reopened.close()
+    finally:
+        window.close()
+        app.processEvents()
