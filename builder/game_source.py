@@ -51,6 +51,31 @@ def _is_exefs_dir(d: Path) -> bool:
     return d.is_dir() and all((d / name).is_file() for name in EXEFS_REQUIRED)
 
 
+def _update_version_key(path: Path) -> tuple[tuple[int, ...], str]:
+    parts = path.name.lower().removeprefix("v").split(".")
+    numbers = tuple(map(int, parts)) if all(part.isdecimal() for part in parts) else ()
+    return numbers, path.name
+
+
+def _latest_update(directory: Path, depth: int, max_depth: int) -> Path | None:
+    if depth and directory.name == "base" and depth < max_depth:
+        updates = directory.parent / "updates"
+    elif depth and directory.parent.name == "updates":
+        updates = directory.parent
+    elif depth + 2 <= max_depth:
+        updates = directory / "updates"
+    else:
+        return None
+    try:
+        return max(
+            (p for p in updates.iterdir() if _is_exefs_dir(p / "exefs")),
+            key=_update_version_key,
+            default=None,
+        )
+    except OSError:
+        return None
+
+
 def locate_extracted_dump(root: Path, max_depth: int = 3) -> Path | None:
     """Find a directory containing ``exefs/{main,sdk,rtld,main.npdm}`` under *root*.
 
@@ -58,30 +83,23 @@ def locate_extracted_dump(root: Path, max_depth: int = 3) -> Path | None:
     """
     if not root.is_dir():
         return None
-    updates_dir = root / "updates"
-    if updates_dir.is_dir():
-        upd_candidates = sorted(
-            (p for p in updates_dir.iterdir() if p.is_dir() and _is_exefs_dir(p / "exefs")),
-            key=lambda p: p.name,
-            reverse=True,
-        )
-        if upd_candidates:
-            return upd_candidates[0]
-    if _is_exefs_dir(root / "exefs"):
-        return root
     queue: list[tuple[Path, int]] = [(root, 0)]
     while queue:
         cur, depth = queue.pop(0)
+        is_dump = _is_exefs_dir(cur / "exefs")
+        if depth == 0 or is_dump:
+            latest = _latest_update(cur, depth, max_depth)
+            if latest is not None:
+                return latest
+        if is_dump:
+            return cur
         if depth >= max_depth:
             continue
         try:
             children = sorted(p for p in cur.iterdir() if p.is_dir())
         except OSError:
             continue
-        for child in children:
-            if _is_exefs_dir(child / "exefs"):
-                return child
-            queue.append((child, depth + 1))
+        queue.extend((child, depth + 1) for child in children)
     return None
 
 
