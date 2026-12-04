@@ -1678,52 +1678,57 @@ def _build_qt_classes() -> Any:
                 self._log(f"[warn] {UI_STRINGS[self._lang]['err_need_cover_logo']}")
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_need_cover_logo"])
                 return
-            if deploy_after and not self.ip_edit.text().strip():
+            host = self.ip_edit.text().strip()
+            if deploy_after and not host:
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_ip"])
                 return
             title_dir, shader_dir = self._bundle_paths()
+            port = int(self.port_spin.value())
+            storage_root = self._active_storage.root
+            build_shaders = self.chk_pretranslate.isChecked()
+            use_ffpkg = self.chk_ffpkg.isChecked()
+            resolution = str(self.res_combo.currentData())
             self._set_busy(True, label="PS5 Build...")
-            self._log(f"[build] Starting PS5 build -> {title_dir} (shaders={self.chk_pretranslate.isChecked()})...")
+            self._log(f"[build] Starting PS5 build -> {title_dir} (shaders={build_shaders})...")
 
             worker_ref: list[TaskWorker] = []
 
             def _do_build() -> Any:
                 w = worker_ref[0]
-                use_ffpkg = self.chk_ffpkg.isChecked()
                 scale = 0.88 if deploy_after else 1.0
                 resolved_game = run_full_build(
                     game_input=Path(game_txt),
                     title_dir=title_dir,
                     shader_cache_dir=shader_dir,
-                    build_shaders=self.chk_pretranslate.isChecked(),
+                    build_shaders=build_shaders,
                     pack_ffpkg=use_ffpkg,
                     cover_image=Path(cover_txt) if cover_txt and Path(cover_txt).is_file() else None,
                     logo_image=Path(logo_txt) if logo_txt and Path(logo_txt).is_file() else None,
-                    resolution=str(self.res_combo.currentData()),
+                    resolution=resolution,
                     ue_fps=30,
                     progress_cb=lambda pct, msg: w.emit_progress(int(pct * scale), msg),
                 )
                 if deploy_after:
-                    w.emit_progress(90, f"[ftp] Uploading to PS5 ({self._active_storage.root})...")
+                    w.emit_progress(90, f"[ftp] Uploading to PS5 ({storage_root})...")
                     if use_ffpkg:
                         deploy_ffpkg(
-                            self.ip_edit.text().strip(),
-                            int(self.port_spin.value()),
+                            host,
+                            port,
                             title_dir.parent / f"{TITLE_ID}.ffpkg",
-                            storage_root=self._active_storage.root,
+                            storage_root=storage_root,
                             progress_cb=lambda m: w.emit_progress(95, m),
                         )
                     else:
                         deploy_full_title(
-                            self.ip_edit.text().strip(),
-                            int(self.port_spin.value()),
+                            host,
+                            port,
                             title_dir,
                             shader_cache_dir=shader_dir,
                             game_dir=resolved_game,
                             include_shaders=True,
                             include_ini=True,
                             include_romfs=True,
-                            storage_root=self._active_storage.root,
+                            storage_root=storage_root,
                             progress_cb=lambda m: w.emit_progress(95, m),
                         )
                     w.emit_progress(100, "[ok] FTP deploy complete.")
