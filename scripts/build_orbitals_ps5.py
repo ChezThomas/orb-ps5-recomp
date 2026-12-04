@@ -228,6 +228,10 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
         "  if(!smooth) q->rate=target;",
         1,
     )
+    # Catch-up can cross two source frames in one output frame. Keep the interpolation phase fractional.
+    aq_step = "    if(q->phase>=1){ q->phase-=1; swr_aq_pop(q); }"
+    assert aq_step in aq_h, "audio_queue.h phase step anchor missing"
+    aq_h = aq_h.replace(aq_step, "    while(q->phase>=1){ q->phase-=1; if(q->count) swr_aq_pop(q); }", 1)
     aq_wait_anchor = "      if(q->count && (q->count>=q->prime || q->waiting>=q->prime)){"
     assert aq_wait_anchor in aq_h, "audio_queue.h prime wait timeout anchor missing"
     aq_h = aq_h.replace(
