@@ -7,10 +7,11 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from builder import PROJECT_ROOT, TITLE_ID
+from builder import PROJECT_ROOT, TITLE_ID, bundled_pipeline_seed
 
 DEFAULT_UFS2TOOL_DLL = PROJECT_ROOT / "tools" / "ufs2tool" / "UFS2Tool.dll"
 
@@ -27,6 +28,8 @@ def _link_or_copy(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     if dst.exists():
         dst.unlink()
+    if src.is_symlink():
+        src = src.resolve(strict=True)
     try:
         os.link(src, dst)
     except OSError:
@@ -61,7 +64,7 @@ def build_ffpkg(
       /sce_module/libc.prx
       /sce_sys/{param.json, icon0.png, pic0.dds, pic1.dds}
       /Orbitals.ini
-      /Orbitals_data/{exefs/, romfs/, ent_table.bin}
+      /Orbitals_data/{exefs/, ent_table.bin} with romfs.bin or romfs/
       /Orbitals_nvn/cache/orbitals_shaders.pack
     """
     log = progress_cb or (lambda _m: None)
@@ -84,15 +87,16 @@ def build_ffpkg(
         if not req.is_file():
             raise FileNotFoundError(f"Missing required PS5 title artifact for .ffpkg: {req}")
 
-    if not (game_dir / "exefs").is_dir() or not (game_dir / "romfs").is_dir():
-        raise FileNotFoundError(f"Game directory must contain exefs/ and romfs/: {game_dir}")
+    romfs_image = game_dir / "romfs.bin"
+    use_image = romfs_image.is_file()
+    if not (game_dir / "exefs").is_dir() or not (use_image or (game_dir / "romfs").is_dir()):
+        raise FileNotFoundError(f"Game directory must contain exefs/ and either romfs.bin or romfs/: {game_dir}")
+    if use_image and romfs_image.stat().st_size == 0:
+        raise ValueError(f"Empty RomFS image: {romfs_image}")
 
-    stage_dir = out_path.parent / f".{out_path.stem}_ffpkg_stage"
-    if stage_dir.exists():
-        shutil.rmtree(stage_dir)
-    stage_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
+    with tempfile.TemporaryDirectory(dir=out_path.parent, prefix=".ffpkg-") as work:
+        stage_dir = Path(work) / "app0"
+        tmp_out = Path(work) / "image.ffpkg"
         log(f"[ffpkg] Staging all-in-one /app0 tree -> {stage_dir} ...")
         _link_or_copy(title_dir / "eboot.bin", stage_dir / "eboot.bin")
         _link_or_copy(title_dir / "sce_module" / "libc.prx", stage_dir / "sce_module" / "libc.prx")
@@ -106,7 +110,12 @@ def build_ffpkg(
             _link_or_copy(ini_src, stage_dir / "Orbitals.ini")
 
         n_ex = _link_or_copy_tree(game_dir / "exefs", stage_dir / "Orbitals_data" / "exefs")
-        n_rm = _link_or_copy_tree(game_dir / "romfs", stage_dir / "Orbitals_data" / "romfs")
+        # romfs_init opens romfs.bin first when both layouts are present.
+        if use_image:
+            _link_or_copy(romfs_image, stage_dir / "Orbitals_data" / "romfs.bin")
+            n_rm = 1
+        else:
+            n_rm = _link_or_copy_tree(game_dir / "romfs", stage_dir / "Orbitals_data" / "romfs")
         ent_tbl = game_dir / "ent_table.bin"
         if ent_tbl.is_file():
             _link_or_copy(ent_tbl, stage_dir / "Orbitals_data" / "ent_table.bin")
@@ -117,17 +126,11 @@ def build_ffpkg(
             if pack.is_file():
                 _link_or_copy(pack, stage_dir / "Orbitals_nvn" / "cache" / "orbitals_shaders.pack")
 
-        for seed_cand in (
-            PROJECT_ROOT / "ps5" / "pipeline_seed.tsv",
-            PROJECT_ROOT / "third_party" / "upstream" / "tools" / "nxshader" / "pipeline_seeds" / "0f8ef52cf4eee37628f366a539d5d6ad.tsv",
-        ):
-            if seed_cand.is_file():
-                _link_or_copy(seed_cand, stage_dir / "Orbitals_nvn" / "pipeline_seed.tsv")
-                break
+        seed = bundled_pipeline_seed()
+        if seed is not None:
+            _link_or_copy(seed, stage_dir / "Orbitals_nvn" / "pipeline_seed.tsv")
 
         log(f"[ffpkg] Staged exefs ({n_ex} files) + romfs ({n_rm} files). Packing UFS2 image {out_path.name} ...")
-        tmp_out = out_path.with_suffix(".ffpkg.tmp")
-        tmp_out.unlink(missing_ok=True)
         subprocess.run(
             [
                 dotnet,
@@ -159,12 +162,8 @@ def build_ffpkg(
             check=False,
         )
         if fsck.returncode != 0 or "is clean" not in fsck.stdout:
-            tmp_out.unlink(missing_ok=True)
             raise RuntimeError(f"UFS2 integrity check failed (rc={fsck.returncode}):\n{fsck.stdout}\n{fsck.stderr}")
         tmp_out.replace(out_path)
         size_mb = out_path.stat().st_size / (1024 * 1024)
         log(f"[ok] All-in-one ShadowMountPlus .ffpkg ready & verified clean: {out_path} ({size_mb:.1f} MiB)")
         return out_path
-    finally:
-        if stage_dir.exists():
-            shutil.rmtree(stage_dir, ignore_errors=True)

@@ -109,6 +109,97 @@ def test_gui_verify_kit_and_connected_reconnect_labels() -> None:
     app.processEvents()
 
 
+def test_gui_apply_artwork_reports_unusable_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtGui import QImage
+    from builder.gui import PS5OrbitalsBuilderWindow
+
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    window = PS5OrbitalsBuilderWindow(lang="en", auto_connect_modal=False)
+    try:
+        cover = tmp_path / "cover.png"
+        image = QImage(1, 1, QImage.Format.Format_RGB32)
+        image.fill(0)
+        assert image.save(str(cover))
+        target = tmp_path / "existing-file"
+        target.write_bytes(b"keep")
+        window.cover_edit.setText(str(cover))
+        window.out_edit.setText(str(target))
+
+        window._on_apply_artwork()
+
+        log = window.log_box.toPlainText()
+        assert "[err] Artwork failed:" in log and str(target) in log
+        assert target.read_bytes() == b"keep"
+    finally:
+        window.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("pack", [False, True])
+def test_build_reads_settings_on_the_gui_thread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pack: bool) -> None:
+    from threading import get_ident
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    from builder import gui
+
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    window = gui.PS5OrbitalsBuilderWindow(lang="en", auto_connect_modal=False)
+    build = Mock(return_value=tmp_path)
+    send_package, send_title = Mock(), Mock()
+    monkeypatch.setattr(gui, "run_full_build", build)
+    monkeypatch.setattr(gui, "deploy_ffpkg", send_package)
+    monkeypatch.setattr(gui, "deploy_full_title", send_title)
+    gui_thread = get_ident()
+    off_thread = []
+
+    def watch(widget, method):
+        value = getattr(widget, method)()
+
+        def read():
+            if get_ident() != gui_thread:
+                off_thread.append(method)
+            return value
+
+        monkeypatch.setattr(widget, method, read)
+
+    try:
+        artwork = tmp_path / "cover.png"
+        artwork.touch()
+        window.game_edit.setText(str(tmp_path))
+        window.cover_edit.setText(str(artwork))
+        window.logo_edit.setText(str(artwork))
+        window.chk_ffpkg.setChecked(pack)
+        window.chk_pretranslate.setChecked(False)
+        window.res_combo.setCurrentIndex(window.res_combo.findData("1440"))
+        window.ip_edit.setText(" 192.0.2.1 ")
+        window.port_spin.setValue(3456)
+        watch(window.chk_ffpkg, "isChecked")
+        watch(window.chk_pretranslate, "isChecked")
+        watch(window.res_combo, "currentData")
+        watch(window.ip_edit, "text")
+        watch(window.port_spin, "value")
+
+        window.btn_build_deploy.click()
+        assert window._worker.wait(3000)
+        app.processEvents()
+
+        assert off_thread == []
+        build.assert_called_once()
+        assert build.call_args.kwargs["build_shaders"] is False
+        assert build.call_args.kwargs["pack_ffpkg"] is pack
+        assert build.call_args.kwargs["resolution"] == "1440"
+        sent, unused = (send_package, send_title) if pack else (send_title, send_package)
+        unused.assert_not_called()
+        sent.assert_called_once()
+        assert sent.call_args.args[:2] == ("192.0.2.1", 3456)
+        assert sent.call_args.kwargs["storage_root"] == window._active_storage.root
+    finally:
+        window.close()
+
 def test_build_and_dry_deploy_ffpkg_shadowmountplus(tmp_path: Path) -> None:
     import shutil
     import subprocess
@@ -211,6 +302,52 @@ def test_gui_blocks_build_without_cover_and_logo(tmp_path: Path, monkeypatch: py
     assert not win.windowIcon().isNull()
     win.close()
     app.processEvents()
+
+
+@pytest.mark.parametrize(("lang", "fail"), [("en", False), ("es", True)])
+def test_window_waits_for_build_before_closing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str, fail: bool
+) -> None:
+    from threading import Event
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    from builder import gui
+
+    release = Event()
+
+    def build(**_kwargs: object) -> Path:
+        if not release.wait(5):
+            raise RuntimeError("test timed out")
+        if fail:
+            raise RuntimeError("build failed")
+        return tmp_path
+
+    monkeypatch.setattr(gui, "run_full_build", build)
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    window = gui.PS5OrbitalsBuilderWindow(lang=lang, auto_connect_modal=False)
+    artwork = tmp_path / "cover.png"
+    artwork.touch()
+    window.game_edit.setText(str(tmp_path))
+    window.cover_edit.setText(str(artwork))
+    window.logo_edit.setText(str(artwork))
+    window.show()
+    window.btn_build.click()
+    try:
+        assert not window.close()
+        assert window.isVisible()
+        assert UI_STRINGS[lang]["close_while_busy"] in window.log_box.toPlainText()
+        release.set()
+        assert window._worker.wait(3000)
+        assert not window.close()  # The result is still queued on the GUI thread.
+        app.processEvents()
+        assert ("[err] build failed" if fail else "[ok] PS5 build") in window.log_box.toPlainText()
+        assert window.close()
+    finally:
+        release.set()
+        window._worker.wait(3000)
+        app.processEvents()
+        window.close()
 
 
 def test_resolve_sdk_from_appimage_out_dir_and_apply_artwork(

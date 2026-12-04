@@ -20,6 +20,7 @@ from builder.cli import (
     collect_readiness,
     default_shaders_dir,
     default_title_dir,
+    deploy_title_from_input,
     format_readiness,
     run_full_build,
 )
@@ -356,6 +357,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "btn_ftp_only": "FTP Upload Only",
         "btn_build": "Build PS5",
         "btn_build_deploy": "Build + Deploy to PS5",
+        "close_while_busy": "Wait for the current task to finish before closing the window.",
         "log_ready": f"[orb-ps5] PS5 Orb Builder ready ({TITLE_ID}). Pick your decrypted .nsp/folder or connect your PS5.",
         "err_no_game": "Select a decrypted .nsp / .nup or extracted game folder first.",
         "err_no_ip": "Enter your PS5 Local IP first.",
@@ -437,6 +439,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "btn_ftp_only": "Solo Subir FTP",
         "btn_build": "Compilar PS5",
         "btn_build_deploy": "Compilar + Subir a PS5",
+        "close_while_busy": "Espera a que termine la tarea antes de cerrar la ventana.",
         "log_ready": f"[orb-ps5] PS5 Orb Builder listo ({TITLE_ID}). Elige tu .nsp/carpeta desencriptada o conecta tu PS5.",
         "err_no_game": "Selecciona primero un archivo .nsp / .nup desencriptado o una carpeta del juego.",
         "err_no_ip": "Escribe primero la IP local de tu PS5.",
@@ -561,7 +564,7 @@ def format_ps5_structure_tree(
 
 def _build_qt_classes() -> Any:
     from PyQt6.QtCore import QPointF, Qt, QThread, QTimer, pyqtSignal
-    from PyQt6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
+    from PyQt6.QtGui import QBrush, QCloseEvent, QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -809,6 +812,7 @@ def _build_qt_classes() -> Any:
             self._lang = "es" if lang == "es" else "en"
             self._worker: TaskWorker | None = None
             self._connected = False
+            self._task_result_pending = False
             self._ps5_host = os.environ.get("PS5_HOST", "")
             self._ps5_port = int(os.environ.get("PS5_PORT", "2121"))
             self._storage_targets: list[PS5StorageTarget] = default_storage_targets()
@@ -1085,7 +1089,7 @@ def _build_qt_classes() -> Any:
             self.lbl_game_lang.setObjectName("FieldLabel")
             self.lang_game_combo = QComboBox()
             for label, code in (
-                ("Español (es-419)", "5"),
+                ("Español (es-419)", "14"),
                 ("English (US)", "1"),
                 ("日本語", "0"),
                 ("Français", "2"),
@@ -1560,12 +1564,12 @@ def _build_qt_classes() -> Any:
             if not cover_txt or not Path(cover_txt).is_file():
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_art"])
                 return
-            title_dir, _ = self._bundle_paths()
-            sce_sys = title_dir / "sce_sys"
-            sce_sys.mkdir(parents=True, exist_ok=True)
-            logo_txt = self.logo_edit.text().strip()
-            logo_path = Path(logo_txt) if logo_txt and Path(logo_txt).is_file() else None
             try:
+                title_dir, _ = self._bundle_paths()
+                sce_sys = title_dir / "sce_sys"
+                sce_sys.mkdir(parents=True, exist_ok=True)
+                logo_txt = self.logo_edit.text().strip()
+                logo_path = Path(logo_txt) if logo_txt and Path(logo_txt).is_file() else None
                 opts = ArtworkOptions(cover_image=Path(cover_txt), logo_image=logo_path)
                 generate_orbitals_artwork(sce_sys, options=opts)
                 generate_ps5_home_dds(sce_sys, options=opts)
@@ -1577,9 +1581,17 @@ def _build_qt_classes() -> Any:
                 self._log(f"[err] Artwork failed: {exc}")
 
         def _is_busy(self) -> bool:
-            return self._worker is not None and self._worker.isRunning()
+            return self._task_result_pending or (self._worker is not None and self._worker.isRunning())
+
+        def closeEvent(self, event: QCloseEvent) -> None:
+            if self._is_busy():
+                event.ignore()
+                self._log(UI_STRINGS[self._lang]["close_while_busy"])
+                return
+            super().closeEvent(event)
 
         def _set_busy(self, busy: bool, *, label: str = "") -> None:
+            self._task_result_pending = busy
             for w in (
                 self.stack,
                 self.btn_es,
@@ -1608,7 +1620,7 @@ def _build_qt_classes() -> Any:
 
         def _on_verify(self) -> None:
             try:
-                report = collect_readiness()
+                report = collect_readiness(*self._bundle_paths())
                 self._log(format_readiness(report, lang=self._lang))
             except Exception as exc:
                 self._log(f"[err] Verify Kit failed: {exc}")
@@ -1624,7 +1636,7 @@ def _build_qt_classes() -> Any:
             title_dir, shader_dir = self._bundle_paths()
             ffpkg_path = title_dir.parent / f"{TITLE_ID}.ffpkg"
             game_txt = self.game_edit.text().strip()
-            game_dir = Path(game_txt) if game_txt and Path(game_txt).is_dir() else None
+            game_input = Path(game_txt) if game_txt else None
             self._set_busy(True, label="FTP Deploy...")
             if self.chk_ffpkg.isChecked() and ffpkg_path.is_file():
                 self._log(f"[ftp] Deploying {ffpkg_path.name} -> {host}:{port} ({self._active_storage.root}/homebrew/)...")
@@ -1638,12 +1650,12 @@ def _build_qt_classes() -> Any:
             else:
                 self._log(f"[ftp] Deploying {TITLE_ID} -> {host}:{port} ({self._active_storage.root})...")
                 worker = TaskWorker(
-                    deploy_full_title,
+                    deploy_title_from_input,
                     host,
                     port,
                     title_dir,
                     shader_cache_dir=shader_dir,
-                    game_dir=game_dir,
+                    game_input=game_input,
                     include_shaders=True,
                     include_ini=True,
                     include_romfs=True,
@@ -1671,6 +1683,9 @@ def _build_qt_classes() -> Any:
             if not game_txt:
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_game"])
                 return
+            framegen = self.fg_combo.currentData() == "1"
+            accept_bottom = self.layout_combo.currentData() == "playstation"
+            game_language = int(self.lang_game_combo.currentData())
             cover_txt = self.cover_edit.text().strip()
             logo_txt = self.logo_edit.text().strip()
             if not (cover_txt and Path(cover_txt).is_file() and logo_txt and Path(logo_txt).is_file()):
@@ -1678,52 +1693,60 @@ def _build_qt_classes() -> Any:
                 self._log(f"[warn] {UI_STRINGS[self._lang]['err_need_cover_logo']}")
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_need_cover_logo"])
                 return
-            if deploy_after and not self.ip_edit.text().strip():
+            host = self.ip_edit.text().strip()
+            if deploy_after and not host:
                 QMessageBox.warning(self, TITLE_ID, UI_STRINGS[self._lang]["err_no_ip"])
                 return
             title_dir, shader_dir = self._bundle_paths()
+            port = int(self.port_spin.value())
+            storage_root = self._active_storage.root
+            build_shaders = self.chk_pretranslate.isChecked()
+            use_ffpkg = self.chk_ffpkg.isChecked()
+            resolution = str(self.res_combo.currentData())
             self._set_busy(True, label="PS5 Build...")
-            self._log(f"[build] Starting PS5 build -> {title_dir} (shaders={self.chk_pretranslate.isChecked()})...")
+            self._log(f"[build] Starting PS5 build -> {title_dir} (shaders={build_shaders})...")
 
             worker_ref: list[TaskWorker] = []
 
             def _do_build() -> Any:
                 w = worker_ref[0]
-                use_ffpkg = self.chk_ffpkg.isChecked()
                 scale = 0.88 if deploy_after else 1.0
                 resolved_game = run_full_build(
                     game_input=Path(game_txt),
                     title_dir=title_dir,
                     shader_cache_dir=shader_dir,
-                    build_shaders=self.chk_pretranslate.isChecked(),
+                    build_shaders=build_shaders,
                     pack_ffpkg=use_ffpkg,
                     cover_image=Path(cover_txt) if cover_txt and Path(cover_txt).is_file() else None,
                     logo_image=Path(logo_txt) if logo_txt and Path(logo_txt).is_file() else None,
-                    resolution=str(self.res_combo.currentData()),
+                    resolution=resolution,
                     ue_fps=30,
+                    framegen=framegen,
+                    accept_bottom=accept_bottom,
+                    game_language=game_language,
                     progress_cb=lambda pct, msg: w.emit_progress(int(pct * scale), msg),
                 )
                 if deploy_after:
-                    w.emit_progress(90, f"[ftp] Uploading to PS5 ({self._active_storage.root})...")
+                    w.emit_progress(90, f"[ftp] Uploading to PS5 ({storage_root})...")
                     if use_ffpkg:
                         deploy_ffpkg(
-                            self.ip_edit.text().strip(),
-                            int(self.port_spin.value()),
+                            host,
+                            port,
                             title_dir.parent / f"{TITLE_ID}.ffpkg",
-                            storage_root=self._active_storage.root,
+                            storage_root=storage_root,
                             progress_cb=lambda m: w.emit_progress(95, m),
                         )
                     else:
                         deploy_full_title(
-                            self.ip_edit.text().strip(),
-                            int(self.port_spin.value()),
+                            host,
+                            port,
                             title_dir,
                             shader_cache_dir=shader_dir,
                             game_dir=resolved_game,
                             include_shaders=True,
                             include_ini=True,
                             include_romfs=True,
-                            storage_root=self._active_storage.root,
+                            storage_root=storage_root,
                             progress_cb=lambda m: w.emit_progress(95, m),
                         )
                     w.emit_progress(100, "[ok] FTP deploy complete.")

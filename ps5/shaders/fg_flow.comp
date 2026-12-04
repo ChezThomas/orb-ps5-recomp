@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 /*
  * orbitals-ps5-recomp — Native PS5 Vulkan FrameGen Pass 2:
  * Coarse-to-fine 5x5 SAD optical flow at 480x270 with zero-motion bias,
@@ -22,7 +23,24 @@ layout(push_constant) uniform PC {
     float pad0;
 } pc;
 
-float block_sad(ivec2 p, ivec2 d, int min_x, int max_x, int max_y, vec2 inv_sz) {
+#include "fg_scene_cut.glsl"
+
+// A block reaches two texels past a search offset of seven plus one refinement texel.
+const int halo = 10;
+const ivec2 tile_size = ivec2(gl_WorkGroupSize.xy) + 2 * halo;
+shared vec2 luma_tile[tile_size.y][tile_size.x];
+
+void load_luma_tile(ivec2 origin, ivec2 size, vec2 inv_sz) {
+    for (uint i = gl_LocalInvocationIndex; i < uint(tile_size.x * tile_size.y); i += gl_WorkGroupSize.x * gl_WorkGroupSize.y) {
+        ivec2 offset = ivec2(int(i) % tile_size.x, int(i) / tile_size.x);
+        ivec2 pixel = clamp(origin + offset, ivec2(0), size - 1);
+        vec2 uv = (vec2(pixel) + 0.5) * inv_sz;
+        luma_tile[offset.y][offset.x] = vec2(texture(u_luma_curr, uv).r, texture(u_luma_prev, uv).r);
+    }
+    barrier();
+}
+
+float block_sad(ivec2 p, ivec2 d, int min_x, int max_x, int max_y, ivec2 origin) {
     float s = 0.0;
     for (int oy = -2; oy <= 2; ++oy) {
         int cy = clamp(p.y + oy, 0, max_y);
@@ -30,8 +48,8 @@ float block_sad(ivec2 p, ivec2 d, int min_x, int max_x, int max_y, vec2 inv_sz) 
         for (int ox = -2; ox <= 2; ++ox) {
             int cx = clamp(p.x + ox, min_x, max_x);
             int px = clamp(p.x + ox - d.x, min_x, max_x);
-            float lc = texture(u_luma_curr, (vec2(cx, cy) + 0.5) * inv_sz).r;
-            float lp = texture(u_luma_prev, (vec2(px, py) + 0.5) * inv_sz).r;
+            float lc = luma_tile[cy - origin.y][cx - origin.x].x;
+            float lp = luma_tile[py - origin.y][px - origin.x].y;
             s += abs(lc - lp);
         }
     }
@@ -42,14 +60,21 @@ void main() {
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     int w = int(pc.low_w);
     int h = int(pc.low_h);
-    if (gid.x >= w || gid.y >= h) return;
 
     if (pc.has_prev == 0u) {
-        imageStore(u_flow_out, gid, vec4(0.0));
+        if (gid.x < w && gid.y < h) imageStore(u_flow_out, gid, vec4(0.0));
         return;
     }
 
+    // The warp pass presents the current frame directly on a cut.
+    if (is_scene_cut()) return;
+
     vec2 inv_sz = 1.0 / vec2(float(w), float(h));
+    // The full workgroup must populate the shared border even at a partial edge tile.
+    ivec2 origin = ivec2(gl_WorkGroupID.xy * gl_WorkGroupSize.xy) - halo;
+    load_luma_tile(origin, ivec2(w, h), inv_sz);
+    if (gid.x >= w || gid.y >= h) return;
+
     int half_w = w / 2;
     /* Split-screen seam guard: keep search inside same half if close to center seam */
     int min_x = 0;
@@ -60,7 +85,7 @@ void main() {
     }
     int max_y = h - 1;
 
-    float sad0 = block_sad(gid, ivec2(0, 0), min_x, max_x, max_y, inv_sz);
+    float sad0 = block_sad(gid, ivec2(0, 0), min_x, max_x, max_y, origin);
     /* Fast exit on static UI / flat background */
     if (sad0 < 0.20) {
         imageStore(u_flow_out, gid, vec4(0.0));
@@ -74,7 +99,7 @@ void main() {
     for (int dy = -6; dy <= 6; dy += 2) {
         for (int dx = -6; dx <= 6; dx += 2) {
             if (dx == 0 && dy == 0) continue;
-            float s = block_sad(gid, ivec2(dx, dy), min_x, max_x, max_y, inv_sz) + 0.012 * float(abs(dx) + abs(dy));
+            float s = block_sad(gid, ivec2(dx, dy), min_x, max_x, max_y, origin) + 0.012 * float(abs(dx) + abs(dy));
             if (s < best_sad) {
                 best_sad = s;
                 best_d = ivec2(dx, dy);
@@ -88,7 +113,7 @@ void main() {
         for (int dx = -1; dx <= 1; ++dx) {
             if (dx == 0 && dy == 0) continue;
             ivec2 d = c + ivec2(dx, dy);
-            float s = block_sad(gid, d, min_x, max_x, max_y, inv_sz) + 0.012 * float(abs(d.x) + abs(d.y));
+            float s = block_sad(gid, d, min_x, max_x, max_y, origin) + 0.012 * float(abs(d.x) + abs(d.y));
             if (s < best_sad) {
                 best_sad = s;
                 best_d = d;
@@ -103,10 +128,10 @@ void main() {
     }
 
     /* Sub-pixel parabolic refinement along X and Y */
-    float smx = block_sad(gid, best_d + ivec2(-1, 0), min_x, max_x, max_y, inv_sz);
-    float spx = block_sad(gid, best_d + ivec2( 1, 0), min_x, max_x, max_y, inv_sz);
-    float smy = block_sad(gid, best_d + ivec2( 0,-1), min_x, max_x, max_y, inv_sz);
-    float spy = block_sad(gid, best_d + ivec2( 0, 1), min_x, max_x, max_y, inv_sz);
+    float smx = block_sad(gid, best_d + ivec2(-1, 0), min_x, max_x, max_y, origin);
+    float spx = block_sad(gid, best_d + ivec2( 1, 0), min_x, max_x, max_y, origin);
+    float smy = block_sad(gid, best_d + ivec2( 0,-1), min_x, max_x, max_y, origin);
+    float spy = block_sad(gid, best_d + ivec2( 0, 1), min_x, max_x, max_y, origin);
     float denom_x = max(smx + spx - 2.0 * best_sad, 0.001);
     float denom_y = max(smy + spy - 2.0 * best_sad, 0.001);
     float fx = clamp(0.5 * (smx - spx) / denom_x, -0.5, 0.5);

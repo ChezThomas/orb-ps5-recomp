@@ -64,25 +64,25 @@ static int make_img(fg_img_t *o, uint32_t w, uint32_t h, VkFormat fmt, VkImageUs
         {w, h, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
         usage, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED
     };
-    if (vkCreateImage(g_vk.dev, &ic, NULL, &o->img) != VK_SUCCESS) return -1;
+    fg_img_t image = {0};
+    if (vkCreateImage(g_vk.dev, &ic, NULL, &image.img) != VK_SUCCESS) return -1;
     VkMemoryRequirements mr;
-    vkGetImageMemoryRequirements(g_vk.dev, o->img, &mr);
-    if (vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &o->mem)) {
-        vkDestroyImage(g_vk.dev, o->img, NULL);
-        o->img = VK_NULL_HANDLE;
+    vkGetImageMemoryRequirements(g_vk.dev, image.img, &mr);
+    if (vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &image.mem)) {
+        vkDestroyImage(g_vk.dev, image.img, NULL);
         return -1;
     }
-    vkBindImageMemory(g_vk.dev, o->img, o->mem.mem, o->mem.off);
     VkImageViewCreateInfo vc = {
-        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, o->img, VK_IMAGE_VIEW_TYPE_2D,
+        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, image.img, VK_IMAGE_VIEW_TYPE_2D,
         fmt, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
     };
-    if (vkCreateImageView(g_vk.dev, &vc, NULL, &o->view) != VK_SUCCESS) {
-        vkDestroyImage(g_vk.dev, o->img, NULL);
-        vk_free_mem(&o->mem);
-        o->img = VK_NULL_HANDLE;
+    if (vkBindImageMemory(g_vk.dev, image.img, image.mem.mem, image.mem.off) != VK_SUCCESS ||
+        vkCreateImageView(g_vk.dev, &vc, NULL, &image.view) != VK_SUCCESS) {
+        vkDestroyImage(g_vk.dev, image.img, NULL);
+        vk_free_mem(&image.mem);
         return -1;
     }
+    *o = image;
     return 0;
 }
 
@@ -229,11 +229,22 @@ int orbitals_fg_ensure(uint32_t w, uint32_t h, VkPipelineLayout present_pl,
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
         VK_SHARING_MODE_EXCLUSIVE, 0, NULL
     };
-    if (vkCreateBuffer(g_vk.dev, &bci, NULL, &g_fg.sad_buf) != VK_SUCCESS) { orbitals_fg_shutdown(); return 0; }
+    VkBuffer sad_buf;
+    vk_alloc sad_mem;
+    if (vkCreateBuffer(g_vk.dev, &bci, NULL, &sad_buf) != VK_SUCCESS) { orbitals_fg_shutdown(); return 0; }
     VkMemoryRequirements bmr;
-    vkGetBufferMemoryRequirements(g_vk.dev, g_fg.sad_buf, &bmr);
-    if (vk_alloc_mem(&bmr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &g_fg.sad_mem)) { orbitals_fg_shutdown(); return 0; }
-    vkBindBufferMemory(g_vk.dev, g_fg.sad_buf, g_fg.sad_mem.mem, g_fg.sad_mem.off);
+    vkGetBufferMemoryRequirements(g_vk.dev, sad_buf, &bmr);
+    if (vk_alloc_mem(&bmr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &sad_mem)) {
+        vkDestroyBuffer(g_vk.dev, sad_buf, NULL);
+        orbitals_fg_shutdown();
+        return 0;
+    }
+    g_fg.sad_buf = sad_buf;
+    g_fg.sad_mem = sad_mem;
+    if (vkBindBufferMemory(g_vk.dev, sad_buf, sad_mem.mem, sad_mem.off) != VK_SUCCESS) {
+        orbitals_fg_shutdown();
+        return 0;
+    }
 
     if (make_copy_pipe(present_pl, vs_spv, vs_bytes, fs_spv, fs_bytes)) { orbitals_fg_shutdown(); return 0; }
 
@@ -243,7 +254,8 @@ int orbitals_fg_ensure(uint32_t w, uint32_t h, VkPipelineLayout present_pl,
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
     };
-    VkDescriptorSetLayoutBinding b_flow[3] = {
+    VkDescriptorSetLayoutBinding b_flow[4] = {
+        {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
@@ -256,7 +268,7 @@ int orbitals_fg_ensure(uint32_t w, uint32_t h, VkPipelineLayout present_pl,
         {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
     };
     if (make_comp_pipe(fg_luma_comp_spv, sizeof fg_luma_comp_spv, "fg-luma", b_luma, 4, &g_fg.dsl_luma, &g_fg.pl_luma, &g_fg.pipe_luma) ||
-        make_comp_pipe(fg_flow_comp_spv, sizeof fg_flow_comp_spv, "fg-flow", b_flow, 3, &g_fg.dsl_flow, &g_fg.pl_flow, &g_fg.pipe_flow) ||
+        make_comp_pipe(fg_flow_comp_spv, sizeof fg_flow_comp_spv, "fg-flow", b_flow, 4, &g_fg.dsl_flow, &g_fg.pl_flow, &g_fg.pipe_flow) ||
         make_comp_pipe(fg_warp_comp_spv, sizeof fg_warp_comp_spv, "fg-warp", b_warp, 5, &g_fg.dsl_warp, &g_fg.pl_warp, &g_fg.pipe_warp)) {
         VKRED("framegen: failed creating compute pipelines");
         orbitals_fg_shutdown();
@@ -264,7 +276,7 @@ int orbitals_fg_ensure(uint32_t w, uint32_t h, VkPipelineLayout present_pl,
     }
 
     VkDescriptorPoolSize ps[3] = {
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 18},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6},
     };
@@ -298,13 +310,14 @@ int orbitals_fg_ensure(uint32_t w, uint32_t h, VkPipelineLayout present_pl,
         VkDescriptorImageInfo if_s  = {g_fg.samp, g_fg.flow.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo im_g  = {VK_NULL_HANDLE, g_fg.mid.view, VK_IMAGE_LAYOUT_GENERAL};
 
-        VkWriteDescriptorSet ws[13] = {
+        VkWriteDescriptorSet ws[14] = {
             /* luma pass */
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_fg.ds_luma[c], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi_sad, NULL},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_fg.ds_luma[c], 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ih_c, NULL, NULL},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_fg.ds_luma[c], 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &il_ps, NULL, NULL},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_fg.ds_luma[c], 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &il_cg, NULL, NULL},
             /* flow pass */
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_fg.ds_flow[c], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi_sad, NULL},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_fg.ds_flow[c], 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &il_cs, NULL, NULL},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_fg.ds_flow[c], 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &il_ps, NULL, NULL},
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_fg.ds_flow[c], 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &if_g, NULL, NULL},
@@ -317,7 +330,7 @@ int orbitals_fg_ensure(uint32_t w, uint32_t h, VkPipelineLayout present_pl,
             /* present hist[c] */
             {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_fg.ds_pres_hist[c], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ih_c, NULL, NULL},
         };
-        vkUpdateDescriptorSets(g_vk.dev, 13, ws, 0, NULL);
+        vkUpdateDescriptorSets(g_vk.dev, 14, ws, 0, NULL);
     }
     VkDescriptorImageInfo im_s = {g_fg.samp, g_fg.mid.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet wm = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_fg.ds_pres_mid, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &im_s, NULL, NULL};
@@ -379,6 +392,9 @@ int orbitals_fg_record(VkCommandBuffer cb, VkDescriptorSet src_ds,
                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
     /* Pass 1: 480x270 Rec.709 luma downsample + global scene-cut SAD */
+    /* Finish the previous frame's SAD reads before clearing its shared buffer. */
+    vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     vkCmdFillBuffer(cb, g_fg.sad_buf, 0, 16, 0);
     vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
@@ -399,6 +415,8 @@ int orbitals_fg_record(VkCommandBuffer cb, VkDescriptorSet src_ds,
                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
     if (had_prev) {
+        vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
         /* Pass 2: 480x270 coarse-to-fine 5x5 SAD optical flow */
         vk_image_barrier(cb, g_fg.flow.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
@@ -410,8 +428,6 @@ int orbitals_fg_record(VkCommandBuffer cb, VkDescriptorSet src_ds,
         vk_image_barrier(cb, g_fg.flow.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 
         /* Pass 3: 1920x1080 motion-compensated F_(n-0.5) warp + scene-cut & static UI guard */
         vk_image_barrier(cb, g_fg.mid.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,

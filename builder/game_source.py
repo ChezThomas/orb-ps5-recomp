@@ -5,10 +5,13 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -32,6 +35,7 @@ SUPPORTED_FILE_SUFFIXES: tuple[str, ...] = (
 )
 
 EXEFS_REQUIRED: tuple[str, ...] = ("main", "sdk", "rtld", "main.npdm")
+EXTRACT_STAMP = ".orbitals_extract_stamp.json"
 
 
 def _normalized_suffix(path: Path) -> str:
@@ -47,8 +51,47 @@ def is_supported_game_file(path: Path) -> bool:
     return _normalized_suffix(path) in SUPPORTED_FILE_SUFFIXES
 
 
-def _is_exefs_dir(d: Path) -> bool:
-    return d.is_dir() and all((d / name).is_file() for name in EXEFS_REQUIRED)
+def _is_exefs_dir(d: Path, *, allow_missing: bool = False) -> bool:
+    if allow_missing and d.is_symlink() and not d.is_dir():
+        return False
+    for name in EXEFS_REQUIRED:
+        path = d / name
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            if allow_missing and not path.is_symlink():
+                continue
+            return False
+        except OSError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+            return False
+    return True
+
+
+def _update_version_key(path: Path) -> tuple[tuple[int, ...], str]:
+    parts = path.name.lower().removeprefix("v").split(".")
+    numbers = tuple(map(int, parts)) if all(part.isdecimal() for part in parts) else ()
+    return numbers, path.name
+
+
+def _latest_update(directory: Path, depth: int, max_depth: int) -> Path | None:
+    if depth and directory.name == "base" and depth < max_depth:
+        updates = directory.parent / "updates"
+    elif depth and directory.parent.name == "updates":
+        updates = directory.parent
+    elif depth + 2 <= max_depth:
+        updates = directory / "updates"
+    else:
+        return None
+    try:
+        return max(
+            (p for p in updates.iterdir() if _is_exefs_dir(p / "exefs")),
+            key=_update_version_key,
+            default=None,
+        )
+    except OSError:
+        return None
 
 
 def locate_extracted_dump(root: Path, max_depth: int = 3) -> Path | None:
@@ -58,30 +101,23 @@ def locate_extracted_dump(root: Path, max_depth: int = 3) -> Path | None:
     """
     if not root.is_dir():
         return None
-    updates_dir = root / "updates"
-    if updates_dir.is_dir():
-        upd_candidates = sorted(
-            (p for p in updates_dir.iterdir() if p.is_dir() and _is_exefs_dir(p / "exefs")),
-            key=lambda p: p.name,
-            reverse=True,
-        )
-        if upd_candidates:
-            return upd_candidates[0]
-    if _is_exefs_dir(root / "exefs"):
-        return root
     queue: list[tuple[Path, int]] = [(root, 0)]
     while queue:
         cur, depth = queue.pop(0)
+        is_dump = _is_exefs_dir(cur / "exefs")
+        if depth == 0 or is_dump:
+            latest = _latest_update(cur, depth, max_depth)
+            if latest is not None:
+                return latest
+        if is_dump:
+            return cur
         if depth >= max_depth:
             continue
         try:
             children = sorted(p for p in cur.iterdir() if p.is_dir())
         except OSError:
             continue
-        for child in children:
-            if _is_exefs_dir(child / "exefs"):
-                return child
-            queue.append((child, depth + 1))
+        queue.extend((child, depth + 1) for child in children)
     return None
 
 
@@ -129,6 +165,28 @@ def _stamp_for(source: Path) -> dict[str, object]:
     }
 
 
+def _extract_inventory(
+    root: Path, expected: dict[str, int | str | None] | None = None
+) -> dict[str, int | str | None]:
+    """Record regular-file sizes and literal link targets across the extraction."""
+    inventory: dict[str, int | str | None] = {}
+    pending = list(root.iterdir())
+    while pending:
+        path = pending.pop()
+        name = path.relative_to(root).as_posix()
+        if name == EXTRACT_STAMP or (expected is not None and name not in expected):
+            continue
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            inventory[name] = os.readlink(path)
+        elif stat.S_ISREG(info.st_mode):
+            inventory[name] = info.st_size
+        elif stat.S_ISDIR(info.st_mode):
+            inventory[name] = None
+            pending.extend(path.iterdir())
+    return inventory
+
+
 def _default_keys_path(explicit: Path | None) -> Path | None:
     if explicit is not None and explicit.is_file():
         return explicit
@@ -144,6 +202,7 @@ def resolve_game_source(
     work_dir: Path,
     upstream_root: Path | None = None,
     keys_path: Path | None = None,
+    allow_partial_upload: bool = False,
     log_cb: Callable[[str], None] | None = None,
 ) -> Path:
     """Resolve a user-supplied folder OR file into an extracted game directory with ``exefs/``.
@@ -168,6 +227,10 @@ def resolve_game_source(
         found = locate_extracted_dump(src)
         if found is not None:
             return found
+        # A loose FTP upload may contain only part of ExeFS or the entry table.
+        if allow_partial_upload and ((src / "exefs").is_dir() or (src / "ent_table.bin").is_file()):
+            if _is_exefs_dir(src / "exefs", allow_missing=True):
+                return src
         # Fallback: folder containing a single container file (e.g. a folder with game.nup)
         containers = sorted(
             p for p in src.iterdir() if p.is_file() and _normalized_suffix(p) in (NUP_SUFFIXES + ENCRYPTED_SWITCH_SUFFIXES)
@@ -178,7 +241,9 @@ def resolve_game_source(
         else:
             # Allow directories that already contain a loose RomFS or partial layout when callers
             # only need romfs/ (e.g., prompt generation or dry-run tests).
-            if (src / "romfs").is_dir() or (src / "romfs.bin").is_file():
+            if ((src / "romfs").is_dir() or (src / "romfs.bin").is_file()) and _is_exefs_dir(
+                src / "exefs", allow_missing=True
+            ):
                 return src
             raise ValueError(
                 f"No valid exefs/ (main, sdk, rtld, main.npdm) or supported game container found in: {src}"
@@ -193,17 +258,24 @@ def resolve_game_source(
     suffix = _normalized_suffix(src)
     safe_stem = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in src.stem)[:64] or "dump"
     extract_root = work_dir / f"extracted-{safe_stem}"
-    stamp_path = extract_root / ".orbitals_extract_stamp.json"
+    if extract_root.is_symlink():
+        raise ValueError(f"Extraction cache directory is a symbolic link: {extract_root}")
+    stamp_path = extract_root / EXTRACT_STAMP
     want_stamp = _stamp_for(src)
 
     if stamp_path.is_file():
         try:
             saved = json.loads(stamp_path.read_text(encoding="utf-8"))
-            if saved == want_stamp:
-                cached = locate_extracted_dump(extract_root)
-                if cached is not None:
-                    _log(f"Reusing already-extracted dump in {cached}")
-                    return cached
+            if isinstance(saved, dict) and saved.get("archive") == want_stamp:
+                inventory = saved.get("inventory")
+                if (
+                    isinstance(inventory, dict) and inventory
+                    and _extract_inventory(extract_root, inventory) == inventory
+                ):
+                    cached = locate_extracted_dump(extract_root)
+                    if cached is not None and cached.relative_to(extract_root).as_posix() == saved.get("dump"):
+                        _log(f"Reusing already-extracted dump in {cached}")
+                        return cached
         except (OSError, ValueError):
             pass
 
@@ -288,18 +360,32 @@ def resolve_game_source(
             for p in extract_root.rglob("*")
             if p.is_file() and _normalized_suffix(p) in (NUP_SUFFIXES + ENCRYPTED_SWITCH_SUFFIXES)
         )
-        if len(nested) == 1:
-            return resolve_game_source(
-                nested[0],
+        if len(nested) != 1:
+            raise RuntimeError(
+                f"Extracted '{src.name}' into {extract_root}, but no valid exefs/ (main, sdk, rtld, main.npdm) was found."
+            )
+        # Move the container outside the directory the extractor will replace.
+        # Using the archive's stem keeps the result in the archive's own cache.
+        with tempfile.TemporaryDirectory(dir=work_dir) as staging:
+            container = Path(staging) / (safe_stem + nested[0].suffix)
+            nested[0].rename(container)
+            extracted = resolve_game_source(
+                container,
                 work_dir=work_dir,
                 upstream_root=upstream_root,
                 keys_path=keys_path,
                 log_cb=log_cb,
             )
-        raise RuntimeError(
-            f"Extracted '{src.name}' into {extract_root}, but no valid exefs/ (main, sdk, rtld, main.npdm) was found."
-        )
 
-    stamp_path.write_text(json.dumps(want_stamp, indent=2), encoding="utf-8")
+    # Required binaries must be among the package files covered by the inventory.
+    package_root = extract_root.resolve()
+    if any(not (extracted / "exefs" / name).resolve().is_relative_to(package_root) for name in EXEFS_REQUIRED):
+        raise ValueError(f"Extracted ExeFS points outside the game package: {extracted}")
+    stamp = {
+        "archive": want_stamp,
+        "dump": extracted.relative_to(extract_root).as_posix(),
+        "inventory": _extract_inventory(extract_root),
+    }
+    stamp_path.write_text(json.dumps(stamp), encoding="utf-8")
     _log(f"Ready extracted dump: {extracted}")
     return extracted

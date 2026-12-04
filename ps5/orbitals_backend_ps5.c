@@ -45,6 +45,7 @@ _Static_assert(offsetof(OrbPs5PadData, orientation) == 0x0C, "orientation");
 _Static_assert(offsetof(OrbPs5PadData, acceleration) == 0x1C, "acceleration");
 _Static_assert(offsetof(OrbPs5PadData, angular_velocity) == 0x28, "angular_velocity");
 _Static_assert(offsetof(OrbPs5PadData, connected) == 0x4C, "connected");
+_Static_assert(offsetof(OrbPs5PadData, connected_count) == 0x68, "connected_count");
 _Static_assert(sizeof(OrbPs5PadData) == 120, "ScePadData == 120");
 
 typedef struct OrbPs5PadVib { uint8_t large_motor, small_motor; } OrbPs5PadVib;
@@ -94,6 +95,7 @@ typedef struct OrbPadSlot {
     int32_t handle;
     int connected;
     int motion_on;
+    uint64_t motion_retry_ns;
     uint64_t rumble_end_ns;
     int rumble_active;
     uint32_t menu_buttons;
@@ -123,6 +125,12 @@ static uint64_t mono_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+static void pad_enable_motion(OrbPadSlot *slot, uint64_t now) {
+    if (slot->motion_on || now < slot->motion_retry_ns) return;
+    slot->motion_on = scePadSetMotionSensorState(slot->handle, true) == 0;
+    slot->motion_retry_ns = now + 500000000ULL;
+}
+
 static int is_valid_ps5_uid(int32_t uid) {
     return uid != -1 && uid != 0;
 }
@@ -133,9 +141,26 @@ static void pad_slot_reset(int s) {
     g_slots[s].handle = -1;
 }
 
+static void pad_disconnect_gyro(int s) {
+    if (g_slots[s].state.connected) {
+        orbitals_gyro_pad(s, 0, 0, 0, 0, 0, NULL, 0, 0, 0);
+    }
+}
+
+static int pad_read_connected(int s, OrbPs5PadData *data) {
+    OrbPadSlot *slot = &g_slots[s];
+    if (scePadReadState(slot->handle, data) != 0) return 0;
+    if (!data->connected || data->connected_count != slot->state.connected_count) {
+        pad_disconnect_gyro(s);
+    }
+    slot->state = *data;
+    return data->connected;
+}
+
 static void pad_close_slot(int s) {
     if (s < 0 || s >= 2) return;
     if (g_slots[s].handle >= 0) {
+        pad_disconnect_gyro(s);
         OrbPs5PadVib z = {0, 0};
         (void)scePadSetVibration(g_slots[s].handle, &z);
         (void)scePadClose(g_slots[s].handle);
@@ -157,7 +182,7 @@ static void pad_open_slot(int s, int32_t uid) {
     char msg[128];
     if (h >= 0) {
         (void)scePadSetVibrationMode(h, 2);
-        if (scePadSetMotionSensorState(h, true) == 0) g_slots[s].motion_on = 1;
+        pad_enable_motion(&g_slots[s], mono_ns());
         snprintf(msg, sizeof msg, "[orbitals-ps5] pad slot %d opened (user=0x%08x handle=%d motion=%d)\n",
                  s, (unsigned)uid, (int)h, g_slots[s].motion_on);
     } else {
@@ -373,16 +398,29 @@ void backend_list_gamepads(void) {
     }
 }
 
+static int send_rumble(OrbPadSlot *slot, OrbPs5PadVib v, u32 duration_ms, uint64_t now) {
+    int active = v.large_motor || v.small_motor;
+    if (scePadSetVibration(slot->handle, &v) != 0) {
+        /* A rejected stop can leave the motors running. Retry on a later poll. */
+        if (!active && slot->rumble_active) slot->rumble_end_ns = now + 100000000ULL;
+        return 0;
+    }
+    slot->rumble_active = active;
+    slot->rumble_end_ns = active ? now + (uint64_t)(duration_ms ? duration_ms : 100u) * 1000000ULL : 0;
+    return 1;
+}
+
 int backend_rumble(int player, u16 low, u16 high, u32 duration_ms) {
     if (player < 0 || player >= 2) return 0;
-    if (g_slots[player].handle < 0 || !g_slots[player].connected) return 0;
-    OrbPs5PadVib v;
-    v.large_motor = (uint8_t)(low >> 8);
-    v.small_motor = (uint8_t)(high >> 8);
-    (void)scePadSetVibration(g_slots[player].handle, &v);
-    g_slots[player].rumble_active = (v.large_motor || v.small_motor) ? 1 : 0;
-    g_slots[player].rumble_end_ns = mono_ns() + (uint64_t)(duration_ms ? duration_ms : 100u) * 1000000ULL;
-    return 1;
+    OrbPadSlot *slot = &g_slots[player];
+    if (slot->handle < 0 || !slot->connected) return 0;
+    OrbPs5PadVib v = {(uint8_t)(low >> 8), (uint8_t)(high >> 8)};
+    return send_rumble(slot, v, duration_ms, mono_ns());
+}
+
+static void expire_rumble(OrbPadSlot *slot, uint64_t now) {
+    if (slot->rumble_active && now >= slot->rumble_end_ns)
+        send_rumble(slot, (OrbPs5PadVib){0, 0}, 0, now);
 }
 
 void video_poll(void) {
@@ -411,21 +449,17 @@ void video_poll(void) {
         if (g_slots[s].handle >= 0) {
             OrbPs5PadData d;
             memset(&d, 0, sizeof d);
-            if (scePadReadState(g_slots[s].handle, &d) == 0 && d.connected) {
-                g_slots[s].state = d;
+            if (pad_read_connected(s, &d)) {
                 connected = 1;
                 raw_btns[s] |= d.buttons;
                 ps.buttons = map_ps5_to_switch_buttons(d.buttons, d.l2, d.r2);
+                pad_enable_motion(&g_slots[s], now);
                 ps.lx = axis_u8_to_s16(d.lx, 0);
                 ps.ly = axis_u8_to_s16(d.ly, 1); /* Switch +Y is UP */
                 ps.rx = axis_u8_to_s16(d.rx, 0);
                 ps.ry = axis_u8_to_s16(d.ry, 1);
 
-                if (g_slots[s].rumble_active && now >= g_slots[s].rumble_end_ns) {
-                    OrbPs5PadVib z = {0, 0};
-                    (void)scePadSetVibration(g_slots[s].handle, &z);
-                    g_slots[s].rumble_active = 0;
-                }
+                expire_rumble(&g_slots[s], now);
 
                 if (orbitals_gyro_wanted() && g_slots[s].motion_on) {
                     PadMotion m;
