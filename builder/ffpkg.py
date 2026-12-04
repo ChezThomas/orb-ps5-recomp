@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -87,12 +88,9 @@ def build_ffpkg(
     if not (game_dir / "exefs").is_dir() or not (game_dir / "romfs").is_dir():
         raise FileNotFoundError(f"Game directory must contain exefs/ and romfs/: {game_dir}")
 
-    stage_dir = out_path.parent / f".{out_path.stem}_ffpkg_stage"
-    if stage_dir.exists():
-        shutil.rmtree(stage_dir)
-    stage_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
+    with tempfile.TemporaryDirectory(dir=out_path.parent, prefix=".ffpkg-") as work:
+        stage_dir = Path(work) / "app0"
+        tmp_out = Path(work) / "image.ffpkg"
         log(f"[ffpkg] Staging all-in-one /app0 tree -> {stage_dir} ...")
         _link_or_copy(title_dir / "eboot.bin", stage_dir / "eboot.bin")
         _link_or_copy(title_dir / "sce_module" / "libc.prx", stage_dir / "sce_module" / "libc.prx")
@@ -126,8 +124,6 @@ def build_ffpkg(
                 break
 
         log(f"[ffpkg] Staged exefs ({n_ex} files) + romfs ({n_rm} files). Packing UFS2 image {out_path.name} ...")
-        tmp_out = out_path.with_suffix(".ffpkg.tmp")
-        tmp_out.unlink(missing_ok=True)
         subprocess.run(
             [
                 dotnet,
@@ -159,12 +155,8 @@ def build_ffpkg(
             check=False,
         )
         if fsck.returncode != 0 or "is clean" not in fsck.stdout:
-            tmp_out.unlink(missing_ok=True)
             raise RuntimeError(f"UFS2 integrity check failed (rc={fsck.returncode}):\n{fsck.stdout}\n{fsck.stderr}")
         tmp_out.replace(out_path)
         size_mb = out_path.stat().st_size / (1024 * 1024)
         log(f"[ok] All-in-one ShadowMountPlus .ffpkg ready & verified clean: {out_path} ({size_mb:.1f} MiB)")
         return out_path
-    finally:
-        if stage_dir.exists():
-            shutil.rmtree(stage_dir, ignore_errors=True)
