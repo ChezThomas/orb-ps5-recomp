@@ -448,7 +448,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
 
 def format_ps5_structure_tree(
     storage_root: str = "/data",
-    lang: str = "es",
+    lang: str = "en",
     *,
     ffpkg: bool = False,
 ) -> str:
@@ -804,7 +804,7 @@ def _build_qt_classes() -> Any:
     class PS5OrbitalsBuilderWindow(QMainWindow):
         """Main desktop builder window for PPSA99201 with Retro-Anime Cosmic HUD styling."""
 
-        def __init__(self, lang: str = "es", *, auto_connect_modal: bool = True) -> None:
+        def __init__(self, lang: str = "en", *, auto_connect_modal: bool = True) -> None:
             super().__init__()
             self._lang = "es" if lang == "es" else "en"
             self._worker: TaskWorker | None = None
@@ -1764,7 +1764,7 @@ except Exception:  # pragma: no cover - headless environments without PyQt6
     PS5OrbitalsBuilderWindow = None  # type: ignore[assignment]
 
 
-def _launch_qt(lang: str = "es") -> int:
+def _launch_qt(lang: str = "en") -> int:
     from PyQt6.QtWidgets import QApplication
 
     app = QApplication.instance() or QApplication(sys.argv)
@@ -1777,7 +1777,7 @@ def _launch_qt(lang: str = "es") -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=f"PS5 Orb Builder GUI ({TITLE_ID})")
-    ap.add_argument("--lang", choices=("es", "en"), default="es")
+    ap.add_argument("--lang", choices=("es", "en"), default="en")
     args = ap.parse_args(argv)
     return _launch_qt(lang=args.lang)
 

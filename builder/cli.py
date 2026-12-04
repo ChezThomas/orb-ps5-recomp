@@ -197,7 +197,7 @@ def collect_readiness() -> dict[str, Any]:
     }
 
 
-def format_readiness(status: dict[str, Any], lang: str = "es") -> str:
+def format_readiness(status: dict[str, Any], lang: str = "en") -> str:
     msg = MESSAGES["es" if lang == "es" else "en"]
     lines = [msg["check_header"], "=" * len(msg["check_header"])]
     for key in ("sdk", "upstream", "caps", "runtime", "nvn", "code", "shaders", "eboot", "dotnet", "pyqt6"):
@@ -212,7 +212,7 @@ def format_readiness(status: dict[str, Any], lang: str = "es") -> str:
     return "\n".join(lines)
 
 
-def format_ps5_layout(lang: str = "es") -> str:
+def format_ps5_layout(lang: str = "en") -> str:
     msg = MESSAGES["es" if lang == "es" else "en"]
     return "\n".join(
         [
@@ -256,7 +256,7 @@ def run_full_build(
     ue_fps: int = 30,
     jobs: int = 8,
     artwork_options: ArtworkOptions | None = None,
-    lang: str = "es",
+    lang: str = "en",
     progress_cb: Callable[[int, str], None] | None = None,
 ) -> Path:
     """Run full Orbitals PS5-Port pipeline: extract -> code (-Os + AOT hints) -> nvn -> link -> assets -> shaders."""
@@ -432,7 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="ps5-orbitals-builder",
         description=f"PS5OrbitalsBuilder v{__version__} — Bilingual ES/EN CLI for Orbitals PS5-Port ({TITLE_ID}).",
     )
-    p.add_argument("--lang", choices=("es", "en"), default="es")
+    p.add_argument("--lang", choices=("es", "en"), default="en")
     p.add_argument("--check", action="store_true", help="Verify PS5 SDK, upstream repo, and build artifacts.")
     p.add_argument("--json", action="store_true", help="Emit --check output as JSON.")
     p.add_argument("--show-layout", action="store_true", help="Print on-console PS5 paths.")
