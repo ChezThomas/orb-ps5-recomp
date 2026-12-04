@@ -67,6 +67,7 @@ static _Atomic int g_cfg_sharp_pct = 50;  /* 0..100 */
 static _Atomic int g_cfg_fps_cap = 30;     /* 30 or 60 */
 static _Atomic int g_cfg_scene_res = 1080; /* 0=GAME, 540, 720, 900, 1080, 1440, 2160 */
 static _Atomic int g_cfg_framegen = 1;     /* 0=OFF, 1=2x FLOW */
+static _Atomic int g_display_hz = 60;
 static _Atomic int g_cfg_dynres = 0;       /* 0 or 1 */
 static _Atomic int g_cfg_dirty_vk = 0;
 static _Atomic uint64_t g_saved_toast_until_ns = 0;
@@ -296,9 +297,14 @@ void orbitals_hud_note_audio_underruns(uint64_t underruns) {
     atomic_store(&g_aud_underruns, underruns);
 }
 
+void orbitals_hud_set_display_refresh(int hz) {
+    atomic_store(&g_display_hz, hz);
+}
+
 int orbitals_hud_framegen_enabled(void) {
     load_ini_defaults_once();
-    return atomic_load(&g_cfg_framegen) ? 1 : 0;
+    /* Two FIFO presents per 30 Hz game frame need a 60 Hz display mode. */
+    return atomic_load(&g_cfg_framegen) && atomic_load(&g_display_hz) >= 60;
 }
 
 void orbitals_hud_set_framegen(int enabled) {
@@ -719,7 +725,7 @@ static void render_mini_hud(uint8_t *buf) {
 
     /* FPS / FG2X */
     float fps = atomic_load(&g_fps_ema);
-    int fg_on = atomic_load(&g_cfg_framegen);
+    int fg_on = orbitals_hud_framegen_enabled();
     float disp_fps = fg_on ? (fps * 2.0f > 60.0f ? 60.0f : fps * 2.0f) : fps;
     Rgba fps_col = (disp_fps >= 27.5f) ? COL_GOOD : (disp_fps >= 19.5f) ? COL_WARN : COL_BAD;
     char s_fps[24];
@@ -774,7 +780,7 @@ static void render_compact_hud(uint8_t *buf) {
     float fps = atomic_load(&g_fps_ema);
     float fms = atomic_load(&g_frame_ms_ema);
     float gms = atomic_load(&g_gpu_ms);
-    int fg_on = atomic_load(&g_cfg_framegen);
+    int fg_on = orbitals_hud_framegen_enabled();
     float disp_fps = fg_on ? (fps * 2.0f > 60.0f ? 60.0f : fps * 2.0f) : fps;
     Rgba fps_col = (disp_fps >= 27.5f) ? COL_GOOD : (disp_fps >= 19.5f) ? COL_WARN : COL_BAD;
 
@@ -867,7 +873,7 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
 
     /* Menu items */
     int sel = atomic_load(&g_sel);
-    int fg_on = atomic_load(&g_cfg_framegen);
+    int fg_on = orbitals_hud_framegen_enabled();
     int sres = atomic_load(&g_cfg_scene_res);
     int up = atomic_load(&g_cfg_upscale);
     int sh = atomic_load(&g_cfg_sharp_pct);
@@ -886,14 +892,15 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
         "CLOSE CONTROL DECK",
     };
     char vals[MENU_ITEMS][40];
-    snprintf(vals[0], sizeof vals[0], "< %s >", fg_on ? "2X FLOW" : "OFF");
+    const char *fg_label = fg_on ? "2X FLOW" : atomic_load(&g_cfg_framegen) ? "NEEDS 60 HZ" : "OFF";
+    snprintf(vals[0], sizeof vals[0], "< %s >", fg_label);
     if (sres == 2160) snprintf(vals[1], sizeof vals[1], "< 4K EXP (RESTART) >");
     else if (sres == 1440) snprintf(vals[1], sizeof vals[1], "< 1440P EXP (RESTART) >");
     else if (sres > 0) snprintf(vals[1], sizeof vals[1], "< %dP (LIVE) >", sres);
     else snprintf(vals[1], sizeof vals[1], "< AUTO >");
     snprintf(vals[2], sizeof vals[2], "< %s >", (up == 3) ? "FSR 1 EASU" : (up == 2) ? "SHARP CAS" : "STANDARD");
     snprintf(vals[3], sizeof vals[3], "< %d%% >", sh);
-    snprintf(vals[4], sizeof vals[4], "30 FPS (60 FG2X)");
+    snprintf(vals[4], sizeof vals[4], "%s", fg_on ? "30 FPS (60 FG2X)" : "30 FPS");
     snprintf(vals[5], sizeof vals[5], "< %s >", dyn ? "ON" : "OFF");
     snprintf(vals[6], sizeof vals[6], need_restart ? "RESTART REQUIRED" : (saved_toast ? "SAVED!" : "AUTO-SAVED"));
     snprintf(vals[7], sizeof vals[7], "EXIT");
