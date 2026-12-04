@@ -869,7 +869,6 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
     int sel = atomic_load(&g_sel);
     int fg_on = atomic_load(&g_cfg_framegen);
     int sres = atomic_load(&g_cfg_scene_res);
-    int fps_cap = atomic_load(&g_cfg_fps_cap);
     int up = atomic_load(&g_cfg_upscale);
     int sh = atomic_load(&g_cfg_sharp_pct);
     int dyn = atomic_load(&g_cfg_dynres);
