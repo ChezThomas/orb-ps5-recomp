@@ -98,6 +98,10 @@ def build(cache: Path, output: Path) -> None:
         (runtime / "python314._pth").write_bytes(b"python314.zip\r\n.\r\npackages\r\n..\\project\r\n")
         archive = Path(shutil.make_archive(str(work / "release"), "zip", work, APP))
         archive.replace(output)
+        output.with_name(output.name + ".sha256").write_text(
+            f"{_file_sha256(output)}  {output.name}\n",
+            encoding="ascii",
+        )
 
 
 def main() -> None:
