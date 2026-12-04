@@ -11,7 +11,7 @@ formats (Kraken, Mermaid, Selkie, Leviathan) that Unreal's IoStore containers us
 the decoder part of kraken.cpp is downloaded at a pinned commit (or read from --source), checked against its SHA-256, compiled here with
 kraken/ooz_compat.h in place of its Windows-only stdafx.h and kraken/kraken_shim.cpp (OodleLZ_Decompress's calling convention) by MinGW
 g++, the system's g++ / clang++ or Zig's clang (--cxx path/to/zig: nxs_deps.py's on SteamOS, which has no compiler), into
-DIR/ooz_kraken.dll (Windows) or DIR/libooz_kraken.so (Linux), with DIR/ooz_kraken.txt naming its source and license. LZNA and BitKnit
+DIR/ooz_kraken.dll (Windows) or DIR/libooz_kraken.so (Linux and macOS), with DIR/ooz_kraken.txt naming its source and license. LZNA and BitKnit
 are left out (their ooz files carry no license notice); Orbitals' archives use neither.
 
 One JSON line on stdout: {"phase": "built", "library": ...} or {"phase": "error", ...}."""
@@ -56,14 +56,20 @@ def source_text(path=None):
 
 def build(out, source=None, cxx=None):
     cc = compiler(cxx)
-    if not cc: raise RuntimeError('no C++ compiler (MinGW g++ on Windows, g++ or clang++ on Linux)')
+    if not cc: raise RuntimeError('no C++ compiler (MinGW g++ on Windows, g++ or clang++ on Linux or macOS)')
     os.makedirs(out, exist_ok=True)
     lib = os.path.join(out, library_name())
     with tempfile.TemporaryDirectory(prefix='nxs_kraken_') as w:
         open(os.path.join(w, 'kraken_decoder.cpp'), 'w', encoding='utf-8', newline='\n').write(source_text(source))
         shutil.copy(os.path.join(HERE, 'kraken', 'ooz_compat.h'), w)
         zig = os.path.basename(cc).lower().startswith('zig')   # Zig's bundled clang (nxs_deps.py on Linux): "zig c++"
-        cmd = [cc, *(['c++'] if zig else []), '-O2', '-msse4.1', '-shared', '-fPIC', '-fpermissive', '-w', '-I', w, '-o', os.path.join(w, library_name()),
+        driver = [cc, 'c++'] if zig else [cc]
+        target = subprocess.run([*driver, '-dumpmachine'], capture_output=True, text=True, creationflags=NO_WINDOW)
+        if target.returncode or not target.stdout.strip():
+            raise RuntimeError('could not determine the decoder compiler target')
+        cpu = target.stdout.strip().split('-', 1)[0].lower()
+        x86 = cpu in ('x86_64', 'amd64', 'i386', 'i486', 'i586', 'i686')
+        cmd = [*driver, '-O2', *(['-msse4.1'] if x86 else []), '-shared', '-fPIC', '-fpermissive', '-w', '-I', w, '-o', os.path.join(w, library_name()),
                os.path.join(w, 'kraken_decoder.cpp'), os.path.join(HERE, 'kraken', 'kraken_shim.cpp')]
         if os.name == 'nt' and not zig: cmd[1:1] = ['-static']
         r = subprocess.run(cmd, capture_output=True, text=True, creationflags=NO_WINDOW)
