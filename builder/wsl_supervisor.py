@@ -97,7 +97,7 @@ def cleanup(workspace, shader, mode):
             errors.append(str(exc))
     if mode == "discard" and not errors:
         state["owned"] = []
-        write_state(marker, state)
+        marker.unlink(missing_ok=True)
     return errors
 
 

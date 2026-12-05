@@ -61,6 +61,7 @@ def test_discard_preserves_preexisting_package(tmp_path):
     shader.mkdir()
     (shader / 'new').write_text('new')
     assert cleanup(workspace, shader, 'discard') == []
+    assert not (tmp_path / '.orbitals-build-session.json').exists()
     assert package.read_bytes() == b'old package'
     assert old.read_text() == 'leave me alone'
     assert not (tmp_path / '_work').exists()
