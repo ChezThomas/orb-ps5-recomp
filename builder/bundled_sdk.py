@@ -9,7 +9,7 @@ from builder import PROJECT_ROOT
 
 ARCHIVE = "ps5-kit-v1.tar.zst"
 DIGEST = "57f1c2a98b915eae28435387452bb91979a6b14847ffc9cc42a94903a4596081"
-URL = "https://github.com/Cloudiny/dkb-ps5-recomp/releases/download/ps5-kit-v1/" + ARCHIVE
+URL = "https://github.com/Cloudiny/orb-ps5-recomp/releases/download/ps5-kit-v1/" + ARCHIVE
 
 
 def installed_sdk():
