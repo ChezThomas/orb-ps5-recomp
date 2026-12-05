@@ -109,11 +109,76 @@ In **1. Build & Shaders**, select one of the first two options below.
 
 Keep keys, game files and resulting game packages on your own system.
 
-### 3. Check the build tools
+### 3. Install & Configure the PS5 Homebrew SDK (`ps5-kit`)
 
-1. Obtain a compatible local **PS5 homebrew SDK** for your build host. In **PS5 homebrew SDK folder**, select the directory containing `kit/` and `tools/`.
-2. On the Linux build host, install a C/C++ toolchain (`gcc` and `g++`), glslang, SPIR-V Tools (`spirv-val` and `spirv-opt`), and the .NET 10 runtime. Use a writable **Output Folder** on a drive with room for the files below.
-3. Click **Verify Kit** and read the log. Check the SDK and bundled sources first. The executable and shaders are generated during the build, so **NOT BUILT** for these items is normal on first launch.
+Building `eboot.bin` requires an open-source **PS5 Homebrew SDK** (`x86_64-sie-ps5` Clang/LLD toolchain + `ps5-native-tool` + static Mesa RADV `libvulkan_radeon.ps5.a` + `libps5platform.a`). **No proprietary Sony SDK is required or supported.**
+
+#### Step A — Download & extract the open-source `ps5-kit-v1` (Linux x86-64)
+
+Download the pre-packaged open-source kit (`~123 MiB` compressed, `~512 MiB` extracted) from the [`ps5-kit-v1` release](https://github.com/Cloudiny/dkb-ps5-recomp/releases/tag/ps5-kit-v1):
+
+```bash
+mkdir -p ~/ps5-kit
+curl -fL -o ps5-kit-v1.tar.zst \
+  https://github.com/Cloudiny/dkb-ps5-recomp/releases/download/ps5-kit-v1/ps5-kit-v1.tar.zst
+curl -fL -o ps5-kit-v1.tar.zst.sha256 \
+  https://github.com/Cloudiny/dkb-ps5-recomp/releases/download/ps5-kit-v1/ps5-kit-v1.tar.zst.sha256
+sha256sum -c ps5-kit-v1.tar.zst.sha256
+tar --zstd -xf ps5-kit-v1.tar.zst -C ~/ps5-kit
+```
+
+*(Verify that `ls ~/ps5-kit` shows `kit/` and `tools/` directly inside `~/ps5-kit`.)*
+
+The kit is assembled exclusively from official open-source projects: [`ps5-payload-dev/sdk`](https://github.com/ps5-payload-dev/sdk), [`ps5-payload-dev/pacbrew-repo`](https://github.com/ps5-payload-dev/pacbrew-repo), [`mihawk-99/PS5_PayloadSDK`](https://github.com/mihawk-99/PS5_PayloadSDK), [`mihawk-99/PS5_Vulkan`](https://github.com/mihawk-99/PS5_Vulkan), [`mihawk-99/PS5_Mesa`](https://github.com/mihawk-99/PS5_Mesa), and LLVM/Clang.
+
+Expected folder layout of the SDK directory you select:
+
+```text
+~/ps5-kit/
+├── kit/
+│   ├── kit.json
+│   ├── lib/libvulkan_radeon.ps5.a
+│   ├── link/
+│   ├── obj/app_crt.o
+│   ├── sdk/target/lib/libps5platform.a
+│   └── title/sce_module/libc.prx
+└── tools/
+    └── bin/{clang, ld.lld, llvm-nm, ps5-native-tool}
+```
+
+#### Step B — Point the Builder to your `ps5-kit` folder
+
+Choose whichever method matches how you run the Builder:
+
+- **Desktop Builder GUI (easiest):** Open **1. Build & Shaders** → **PS5 homebrew SDK folder** → click **Browse** → select `~/ps5-kit` (the folder containing `kit/` and `tools/`). The Builder remembers this path automatically.
+- **Linux AppImage via environment variable:**
+  ```bash
+  ORBITALS_PS5_SDK_SRC=~/ps5-kit ./PS5OrbitalsBuilder-v0.2.2-linux-x64.AppImage
+  ```
+- **From a Git source checkout (symlink + full verification):**
+  ```bash
+  python3 scripts/setup_ps5_sdk.py --sdk-src ~/ps5-kit
+  ```
+
+#### Step C — Install Linux host build tools & click Verify Kit
+
+1. On the Linux build host, install a C/C++ toolchain (`gcc` / `g++`), `glslang`, SPIR-V Tools (`spirv-val` / `spirv-opt`), `zstd`, `.NET 10` (`dotnet`), and Python GUI deps (`PyQt6`, `Pillow`):
+   - **Arch Linux / CachyOS / SteamOS:**
+     ```bash
+     sudo pacman -S --needed base-devel python python-pyqt6 python-pillow glslang spirv-tools zstd dotnet-sdk
+     ```
+   - **Ubuntu / Debian / Mint:**
+     ```bash
+     sudo apt update && sudo apt install -y build-essential python3 python3-pyqt6 python3-pil glslang-tools spirv-tools zstd
+     # .NET 10 runtime/SDK (if not in apt yet):
+     curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0
+     ```
+   - **Fedora:**
+     ```bash
+     sudo dnf install -y gcc gcc-c++ python3 python3-pyqt6 python3-pillow glslang spirv-tools zstd dotnet-sdk-10.0
+     ```
+2. Use a writable **Output Folder** on a drive with enough free space (see table below).
+3. Click **Verify Kit** and read the log. Confirm **`[READY] PS5 homebrew SDK`** and **`[READY] Upstream OrbitalsPCRecomp`**. The executable and shaders are generated during the build, so **`[NOT BUILT]`** for those items is normal on first launch.
 
 ### 4. Build first, deploy when ready
 
