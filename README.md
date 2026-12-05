@@ -115,14 +115,14 @@ Building `eboot.bin` requires an open-source **PS5 Homebrew SDK** (`x86_64-sie-p
 
 #### Step A — Download & extract the open-source `ps5-kit-v1` (Linux x86-64)
 
-Download the pre-packaged open-source kit (`~123 MiB` compressed, `~512 MiB` extracted) from the [`ps5-kit-v1` release](https://github.com/Cloudiny/dkb-ps5-recomp/releases/tag/ps5-kit-v1):
+Download the pre-packaged open-source kit (`~123 MiB` compressed, `~512 MiB` extracted) from the [`ps5-kit-v1` release](https://github.com/Cloudiny/orb-ps5-recomp/releases/tag/ps5-kit-v1):
 
 ```bash
 mkdir -p ~/ps5-kit
 curl -fL -o ps5-kit-v1.tar.zst \
-  https://github.com/Cloudiny/dkb-ps5-recomp/releases/download/ps5-kit-v1/ps5-kit-v1.tar.zst
+  https://github.com/Cloudiny/orb-ps5-recomp/releases/download/ps5-kit-v1/ps5-kit-v1.tar.zst
 curl -fL -o ps5-kit-v1.tar.zst.sha256 \
-  https://github.com/Cloudiny/dkb-ps5-recomp/releases/download/ps5-kit-v1/ps5-kit-v1.tar.zst.sha256
+  https://github.com/Cloudiny/orb-ps5-recomp/releases/download/ps5-kit-v1/ps5-kit-v1.tar.zst.sha256
 sha256sum -c ps5-kit-v1.tar.zst.sha256
 tar --zstd -xf ps5-kit-v1.tar.zst -C ~/ps5-kit
 ```
