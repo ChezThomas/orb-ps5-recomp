@@ -254,11 +254,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=ROOT / "build" / "windows-downloads")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--rootfs", required=True, type=Path)
-    parser.add_argument("--rootfs-sha256", required=True, type=Path)
-    parser.add_argument("--package-manifest", required=True, type=Path)
+    parser.add_argument("--rootfs", type=Path, default=None,
+                        help="Prepared private WSL2 rootfs archive (.tar.zst) for offline Windows packaging.")
+    parser.add_argument("--rootfs-sha256", type=Path, default=None,
+                        help="SHA-256 sidecar for --rootfs (required when --rootfs is provided).")
+    parser.add_argument("--package-manifest", type=Path, default=None,
+                        help="Package manifest JSON for --rootfs (required when --rootfs is provided).")
     parser.add_argument("--sdk-archive", type=Path, help="Use an existing verified SDK archive; otherwise download it.")
     args = parser.parse_args()
+    offline_args = (args.rootfs, args.rootfs_sha256, args.package_manifest)
+    if any(offline_args) and not all(offline_args):
+        parser.error("--rootfs, --rootfs-sha256, and --package-manifest must all be provided together")
     build(args.cache, args.out, rootfs=args.rootfs, rootfs_sha256=args.rootfs_sha256,
           package_manifest=args.package_manifest, sdk_archive=args.sdk_archive)
     print(args.out)
