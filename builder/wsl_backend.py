@@ -3,8 +3,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
+import urllib.request
 from builder.build_cancel import CANCELLED, BuildCancelled
 from collections import deque
 from contextlib import contextmanager
@@ -17,7 +19,10 @@ PROGRESS = "ORBITALS_PROGRESS "
 DISTRO = "OrbitalsBuilder-v2"
 USER = "orbitals"
 MARKER = "orbitals-builder-image-v2"
+BOOTSTRAP_MARKER = "orbitals-builder-bootstrap-v2"
 ROOTFS = "wsl-rootfs.tar"
+UBUNTU_WSL_BASE = "https://cdimages.ubuntu.com/ubuntu-wsl/noble/daily-live/current/"
+UBUNTU_WSL_FILE = "noble-wsl-amd64.wsl"
 
 
 def decode_wsl(raw):
@@ -77,26 +82,132 @@ def _sha256(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def _download_ubuntu_wsl_image(cache_dir, progress=None):
+    """Download and SHA-256-verify the official Ubuntu 24.04 WSL base image."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    if progress:
+        progress(1, "[WSL2] Fetching official Ubuntu 24.04 WSL checksums...")
+    try:
+        with urllib.request.urlopen(UBUNTU_WSL_BASE + "SHA256SUMS", timeout=60) as resp:
+            sums = resp.read().decode("ascii")
+    except OSError as exc:
+        raise RuntimeError(
+            "Unable to download Ubuntu 24.04 WSL image metadata. "
+            "Check your internet connection or use the full offline Windows ZIP."
+        ) from exc
+    expected = None
+    for line in sums.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[1].lstrip("*") == UBUNTU_WSL_FILE:
+            expected = fields[0].lower()
+            break
+    if not expected or not re.fullmatch(r"[a-f0-9]{64}", expected):
+        raise RuntimeError("Cannot find official Ubuntu 24.04 WSL SHA-256 digest.")
+    dest = cache_dir / "noble-wsl-amd64.tar.gz"
+    if dest.is_file() and _sha256(dest) == expected:
+        return dest
+    temp = dest.with_suffix(dest.suffix + ".partial")
+    if progress:
+        progress(1, "[WSL2] Downloading official Ubuntu 24.04 WSL base image (first launch only)...")
+    try:
+        with urllib.request.urlopen(UBUNTU_WSL_BASE + UBUNTU_WSL_FILE, timeout=300) as resp, temp.open("wb") as out:
+            shutil.copyfileobj(resp, out, 1024 * 1024)
+    except OSError as exc:
+        temp.unlink(missing_ok=True)
+        raise RuntimeError(
+            "Unable to download Ubuntu 24.04 WSL base image. "
+            "Check your internet connection and retry."
+        ) from exc
+    if _sha256(temp) != expected:
+        temp.unlink(missing_ok=True)
+        raise RuntimeError("Ubuntu 24.04 WSL image checksum mismatch; refusing to import.")
+    temp.replace(dest)
+    return dest
+
+
+def _provision_online_distro(progress=None):
+    """Install required Linux build tools inside the newly imported private WSL2 distro."""
+    from scripts.prepare_private_wsl_image import FACTORY_SETUP
+
+    if progress:
+        progress(2, "[WSL2] Installing Linux build tools & Vulkan headers inside private distro (first launch only, takes a few minutes)...")
+    cmd = ["wsl.exe", "-d", DISTRO, "-u", "root", "--cd", "/", "--exec", "/bin/bash", "-s"]
+    tail = deque(maxlen=32)
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    with proc:
+        try:
+            proc.stdin.write(FACTORY_SETUP.encode("utf-8"))
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        for raw in proc.stdout:
+            if raw.strip():
+                tail.append(raw)
+                msg = decode_wsl(raw)
+                if msg and progress:
+                    progress(2, f"[WSL2 setup] {msg}")
+        rc = proc.wait()
+    if rc:
+        raise RuntimeError(
+            f"Private WSL2 environment setup failed (exit {rc}). "
+            "Check internet connectivity inside WSL2 and click Verify Kit to retry.\n"
+            + decode_wsl(b"".join(tail))
+        )
+
+
+def _read_distro_file(path):
+    p = _wsl("-d", DISTRO, "-u", "root", "--cd", "/", "--exec", "/bin/cat", path, timeout=30)
+    if p.returncode:
+        return None
+    return decode_wsl(p.stdout).strip()
+
+
 def ensure_private_distro(progress=None):
     root = _storage()
     with _setup_lock(root):
         listing = _wsl("--list", "--quiet")
         names = {line.strip().lstrip("\ufeff").casefold() for line in decode_wsl(listing.stdout).splitlines()}
+        needs_online_provision = False
         if DISTRO.casefold() not in names:
             image = PROJECT_ROOT / ROOTFS
             checksum = PROJECT_ROOT / (ROOTFS + ".sha256")
-            if not image.is_file() or not checksum.is_file():
-                raise RuntimeError("The offline WSL filesystem is missing. Extract the complete release ZIP.")
-            expected = checksum.read_text(encoding="ascii").split()[0].lower()
-            if progress: progress(1, "[WSL2] Checking bundled Linux filesystem...")
-            if _sha256(image) != expected:
-                raise RuntimeError("Bundled Linux filesystem checksum mismatch. Extract a fresh release ZIP.")
             dest = root / DISTRO
             if dest.exists() and any(dest.iterdir()):
                 raise RuntimeError(f"Private WSL install directory is not empty: {dest}. No files were removed. Inspect it before retrying.")
-            dest.mkdir(parents=True, exist_ok=True)
-            if progress: progress(2, "[WSL2] Importing private Linux environment (first launch only)...")
-            _checked("--import", DISTRO, dest, image, "--version", "2", timeout=1800)
+            if image.is_file() and checksum.is_file():
+                expected = checksum.read_text(encoding="ascii").split()[0].lower()
+                if progress: progress(1, "[WSL2] Checking bundled Linux filesystem...")
+                if _sha256(image) != expected:
+                    raise RuntimeError("Bundled Linux filesystem checksum mismatch. Extract a fresh release ZIP.")
+                dest.mkdir(parents=True, exist_ok=True)
+                if progress: progress(2, "[WSL2] Importing private Linux environment (first launch only)...")
+                _checked("--import", DISTRO, dest, image, "--version", "2", timeout=1800)
+            else:
+                if progress: progress(1, "[WSL2] No offline rootfs bundled; auto-provisioning private Ubuntu 24.04 WSL2 distro...")
+                base_image = _download_ubuntu_wsl_image(root / "_cache", progress=progress)
+                dest.mkdir(parents=True, exist_ok=True)
+                if progress: progress(2, "[WSL2] Importing private Ubuntu 24.04 base distro (first launch only)...")
+                _checked("--import", DISTRO, dest, base_image, "--version", "2", timeout=1800)
+                _checked("-d", DISTRO, "-u", "root", "--cd", "/", "--exec", "/bin/sh", "-c",
+                         f"printf '%s\\n' '{BOOTSTRAP_MARKER}' > /etc/orbitals-builder-bootstrap")
+                needs_online_provision = True
+        else:
+            existing_marker = _read_distro_file("/etc/orbitals-builder-image")
+            if existing_marker != MARKER:
+                boot_marker = _read_distro_file("/etc/orbitals-builder-bootstrap")
+                if boot_marker == BOOTSTRAP_MARKER:
+                    if progress: progress(2, "[WSL2] Resuming interrupted private Linux environment setup...")
+                    needs_online_provision = True
+                else:
+                    raise RuntimeError(f"Existing {DISTRO} does not match the Builder's image. It was not modified or removed.")
+        if needs_online_provision:
+            _provision_online_distro(progress=progress)
         marker = _checked("-d", DISTRO, "-u", USER, "--cd", "/", "--exec", "/bin/cat", "/etc/orbitals-builder-image")
         if marker != MARKER:
             raise RuntimeError(f"Existing {DISTRO} does not match the Builder's image. It was not modified or removed.")

@@ -66,3 +66,74 @@ def test_discard_preserves_preexisting_package(tmp_path):
     assert old.read_text() == 'leave me alone'
     assert not (tmp_path / '_work').exists()
     assert not shader.exists()
+
+
+def test_ensure_private_distro_auto_bootstraps_online_when_rootfs_missing(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import builder.wsl_backend as wb
+
+    fake_base = tmp_path / 'noble.tar.gz'
+    fake_base.write_bytes(b'ubuntu-base')
+    calls = []
+
+    monkeypatch.setattr(wb, 'PROJECT_ROOT', tmp_path / 'empty-project')
+    monkeypatch.setattr(wb, '_storage', lambda: tmp_path / 'wsl-home')
+    monkeypatch.setattr(wb, '_setup_lock', lambda _root: nullcontext())
+    monkeypatch.setattr(wb, '_wsl', lambda *args, **kw: SimpleNamespace(returncode=0, stdout=b'', stderr=b''))
+    monkeypatch.setattr(wb, '_download_ubuntu_wsl_image', lambda cache_dir, progress=None: fake_base)
+
+    def fake_checked(*args, **kw):
+        calls.append(args)
+        if args and args[-1] == '/etc/orbitals-builder-image':
+            return wb.MARKER
+        return ''
+
+    monkeypatch.setattr(wb, '_checked', fake_checked)
+    provisioned = []
+    monkeypatch.setattr(wb, '_provision_online_distro', lambda progress=None: provisioned.append(True))
+
+    assert wb.ensure_private_distro() == wb.DISTRO
+    assert provisioned == [True]
+    assert any(c[:2] == ('--import', wb.DISTRO) for c in calls)
+
+
+def test_ensure_private_distro_resumes_interrupted_bootstrap(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import builder.wsl_backend as wb
+
+    monkeypatch.setattr(wb, '_storage', lambda: tmp_path / 'wsl-home')
+    monkeypatch.setattr(wb, '_setup_lock', lambda _root: nullcontext())
+    monkeypatch.setattr(wb, '_wsl', lambda *args, **kw: SimpleNamespace(returncode=0, stdout=f'{wb.DISTRO}\n'.encode(), stderr=b''))
+    monkeypatch.setattr(wb, '_read_distro_file', lambda path: wb.BOOTSTRAP_MARKER if path.endswith('bootstrap') else None)
+    provisioned = []
+    monkeypatch.setattr(wb, '_provision_online_distro', lambda progress=None: provisioned.append(True))
+    monkeypatch.setattr(wb, '_checked', lambda *args, **kw: wb.MARKER)
+
+    assert wb.ensure_private_distro() == wb.DISTRO
+    assert provisioned == [True]
+
+
+def test_ensure_private_distro_refuses_foreign_distro(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import builder.wsl_backend as wb
+
+    monkeypatch.setattr(wb, '_storage', lambda: tmp_path / 'wsl-home')
+    monkeypatch.setattr(wb, '_setup_lock', lambda _root: nullcontext())
+    monkeypatch.setattr(wb, '_wsl', lambda *args, **kw: SimpleNamespace(returncode=0, stdout=f'{wb.DISTRO}\n'.encode(), stderr=b''))
+    monkeypatch.setattr(wb, '_read_distro_file', lambda _path: None)
+
+    with pytest.raises(RuntimeError, match='does not match'):
+        wb.ensure_private_distro()
+
+
+def test_bundled_sdk_returns_cached_without_archive(tmp_path, monkeypatch):
+    import builder.bundled_sdk as bsdk
+
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path))
+    monkeypatch.setattr(bsdk, 'PROJECT_ROOT', tmp_path / 'no-archive')
+    cached = tmp_path / 'orbitals-builder' / bsdk.DIGEST
+    cached.mkdir(parents=True)
+    assert bsdk.installed_sdk() == cached
