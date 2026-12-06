@@ -72,6 +72,12 @@ static _Atomic int g_cfg_dynres = 0;       /* 0 or 1 */
 static _Atomic int g_cfg_dirty_vk = 0;
 static _Atomic uint64_t g_saved_toast_until_ns = 0;
 
+/* Discrete boot attribution toast (4.5 s total: 3.5 s solid + 1.0 s fade-out) */
+#define ORB_BOOT_TOAST_HOLD_NS  3500000000ULL
+#define ORB_BOOT_TOAST_TOTAL_NS 4500000000ULL
+static _Atomic uint64_t g_boot_toast_start_ns = 0;
+static _Atomic int g_boot_toast_active = 1;
+
 /* Telemetry ring */
 static float g_ft_hist[FT_HIST_N];
 static _Atomic uint32_t g_ft_head = 0;
@@ -266,7 +272,10 @@ void orbitals_hud_cycle_mode(void) {
 }
 
 int orbitals_hud_get_mode(void) { load_ini_defaults_once(); return atomic_load(&g_mode); }
-int orbitals_hud_is_visible(void) { load_ini_defaults_once(); return atomic_load(&g_mode) != ORB_HUD_OFF; }
+int orbitals_hud_is_visible(void) {
+    load_ini_defaults_once();
+    return atomic_load(&g_mode) != ORB_HUD_OFF || atomic_load(&g_boot_toast_active);
+}
 int orbitals_hud_menu_open(void) { load_ini_defaults_once(); return atomic_load(&g_mode) == ORB_HUD_MENU; }
 
 void orbitals_hud_note_present(double frame_ms, uint32_t win_w, uint32_t win_h) {
@@ -864,6 +873,7 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
 
     draw_text(buf, x + 54, y + 16, 2, COL_IVORY, "ORBITALS");
     draw_text(buf, x + 162, y + 22, 1, COL_AMBER, "// PS5 CONTROL DECK");
+    draw_text(buf, x + 162, y + 33, 1, COL_MUTED, "GITHUB.COM/CLOUDINY");
 
     /* Live telemetry strip inside header */
     float fps = atomic_load(&g_fps_ema);
@@ -942,19 +952,74 @@ static void render_control_deck(uint8_t *buf, uint64_t now_ns) {
     draw_text(buf, x + w - 122, y + h - 27, 1, COL_AMBER, "[L3+R3] MODE");
 }
 
+/* ---- Discrete 4.5s Boot Attribution Toast (bottom-right, auto-fades out) ---- */
+static inline Rgba scale_alpha(Rgba c, float s) {
+    if (s <= 0.0f) { c.a = 0; return c; }
+    if (s >= 1.0f) return c;
+    c.a = (uint8_t)(c.a * s);
+    return c;
+}
+
+static void render_boot_toast(uint8_t *buf, float alpha_scale) {
+    if (alpha_scale <= 0.01f) return;
+    const char *label = "PS5 PORT // GITHUB.COM/CLOUDINY";
+    const int text_w = (int)strlen(label) * 6;
+    const int w = text_w + 34;
+    const int h = 24;
+    const int x = ORBITALS_HUD_W - w - 16;
+    const int y = ORBITALS_HUD_H - h - 16;
+
+    draw_chamfer_panel(buf, x, y, w, h, 7,
+                       scale_alpha(COL_BG_TOP, alpha_scale * 0.88f),
+                       scale_alpha(COL_BG_BOT, alpha_scale * 0.88f),
+                       scale_alpha(COL_RIM_IN, alpha_scale * 0.80f),
+                       scale_alpha(COL_RIM_OUT, alpha_scale * 0.55f), 0);
+    draw_orbitals_starburst(buf, (float)(x + 13), (float)(y + 12), 5.0f, 6.0f);
+    draw_text(buf, x + 24, y + 8, 1, scale_alpha(COL_IVORY, alpha_scale), label);
+}
+
 int orbitals_hud_render_rgba(uint8_t *dst_rgba, uint64_t now_ns) {
     load_ini_defaults_once();
     int mode = atomic_load(&g_mode);
-    if (mode == ORB_HUD_OFF || !dst_rgba) return 0;
+    int toast_active = atomic_load(&g_boot_toast_active);
+    if ((mode == ORB_HUD_OFF && !toast_active) || !dst_rgba) return 0;
 
-    int dirty = atomic_exchange(&g_dirty, 0);
-    uint64_t min_interval = (mode == ORB_HUD_MENU) ? 100000000ULL : 125000000ULL; /* ~8-10 Hz telemetry refresh */
+    float toast_alpha = 0.0f;
+    int toast_just_ended = 0;
+    if (toast_active) {
+        uint64_t start_ns = atomic_load(&g_boot_toast_start_ns);
+        if (start_ns == 0 && now_ns > 0) {
+            if (atomic_compare_exchange_strong(&g_boot_toast_start_ns, &start_ns, now_ns)) {
+                start_ns = now_ns;
+            }
+        }
+        uint64_t elapsed = (now_ns >= start_ns) ? (now_ns - start_ns) : 0;
+        if (elapsed >= ORB_BOOT_TOAST_TOTAL_NS) {
+            atomic_store(&g_boot_toast_active, 0);
+            toast_active = 0;
+            toast_just_ended = 1;
+        } else if (elapsed <= ORB_BOOT_TOAST_HOLD_NS) {
+            toast_alpha = 1.0f;
+        } else {
+            float fade_t = (float)(elapsed - ORB_BOOT_TOAST_HOLD_NS) /
+                           (float)(ORB_BOOT_TOAST_TOTAL_NS - ORB_BOOT_TOAST_HOLD_NS);
+            toast_alpha = 1.0f - fade_t;
+        }
+    }
+
+    int dirty = atomic_exchange(&g_dirty, 0) || toast_just_ended;
+    int fading = (toast_active && toast_alpha < 0.999f);
+    uint64_t min_interval = fading ? 33000000ULL
+                          : (mode == ORB_HUD_MENU) ? 100000000ULL
+                          : 125000000ULL;
     if (!dirty && (now_ns - g_last_render_ns) < min_interval) {
         return 0;
     }
     g_last_render_ns = now_ns;
     g_anim_tick++;
-    refresh_telemetry_caches(now_ns);
+    if (mode != ORB_HUD_OFF) {
+        refresh_telemetry_caches(now_ns);
+    }
 
     /* Render in cached CPU RAM first so alpha blending never reads back from WC GPU staging memory */
     static uint8_t s_cpu_rgba[ORBITALS_HUD_W * ORBITALS_HUD_H * 4u];
@@ -965,6 +1030,9 @@ int orbitals_hud_render_rgba(uint8_t *dst_rgba, uint64_t now_ns) {
         render_compact_hud(s_cpu_rgba);
     } else if (mode == ORB_HUD_MENU) {
         render_control_deck(s_cpu_rgba, now_ns);
+    }
+    if (toast_active && mode != ORB_HUD_MENU) {
+        render_boot_toast(s_cpu_rgba, toast_alpha);
     }
     memcpy(dst_rgba, s_cpu_rgba, sizeof s_cpu_rgba);
     return 1;
