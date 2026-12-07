@@ -254,7 +254,7 @@ pipeline is currently tested on Linux x86-64.
 
 ```bash
 # Check environment readiness
-./out/PS5OrbitalsBuilder-v0.2.2-linux-x64.AppImage --check --lang en
+./out/PS5OrbitalsBuilder-v0.2.5-linux-x64.AppImage --check --lang en
 
 # Full build from scratch + offline shader pre-translation + .ffpkg packaging
 python3 -m builder.cli --build \
@@ -291,7 +291,7 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest -q
 
 ## License & Legal Notices
 
-- The native PS5 layer, Builder GUI/AppImage, and build scripts in this repository are licensed under **`GPL-3.0-or-later`** ([LICENSE](LICENSE)).
+- The native PS5 layer, Builder GUI/AppImage, and build scripts in this repository are licensed under **`GPL-3.0-or-later`** ([LICENSE](LICENSE)) with **GPLv3 Section 7(b) Author Attribution** ([NOTICE](NOTICE)): the brief PS5 startup boot toast, in-game Control Deck credit (`GITHUB.COM/CLOUDINY`), and Builder repo attribution are designated as *Appropriate Legal Notices* and must be preserved in redistributed or modified builds.
 - Upstream recompiler, runtime, and NVN components from **[OrbitalsPCRecomp](https://github.com/Dimi-Sama/OrbitalsPCRecomp)** / **SwitchRecomp** are licensed under **GNU AGPL v3.0** ([NOTICE.txt](NOTICE.txt), [CREDITS.md](CREDITS.md)).
 - **`tools/ufs2tool/`** (`SvenGDK/UFS2Tool`) is licensed under **BSD-2-Clause** ([tools/ufs2tool/LICENSE](tools/ufs2tool/LICENSE)).
 - *Orbitals* is owned by **Shapefarm Inc.** and **Kepler Interactive Limited**. This project is an unofficial port and is not affiliated with or endorsed by them, Nintendo, or Sony Interactive Entertainment.
