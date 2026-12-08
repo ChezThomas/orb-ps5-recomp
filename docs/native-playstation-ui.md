@@ -130,9 +130,15 @@ worked with minor visual issues. These observations are not a PS5 pass for this 
   French/English and the other 11 languages; inverted-button settings behaviour.
 - Full Builder → FFPKG → console path, including image-based RomFS input.
 
-**Known unresolved issue:** settings legend/callout lines retain the original
-layout. They may point to old Nintendo controller positions, notably the left
-stick and Options/Pause area. This contribution does not claim to fix those lines.
+**Callout calibration in progress:** a first numeric adjustment extends and lowers
+the left-stick line and shifts the Options/Pause group toward its DualSense anchor.
+These values were estimated from the v0.4 console screenshot and have not yet been
+validated on console. Other callout routes are unchanged and may still be misaligned.
+Do not treat this calibration candidate as a completed alignment fix.
+
+Pillow 12.1+ uses `get_flattened_data()`; older Pillow versions retain the legacy
+iterator. A synthetic regression test checks identical rendered output without
+calling the deprecated API when the replacement is available.
 
 Run the host checks with:
 

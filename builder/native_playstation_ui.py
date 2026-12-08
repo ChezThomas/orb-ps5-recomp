@@ -52,7 +52,9 @@ def render_overlay(original: bytes, width: int, height: int, kind: str) -> bytes
     from PIL import Image, ImageDraw
     im = Image.frombytes("RGBA", (width, height), original, "raw", "BGRA")
     pixels = []
-    for r, g, b, a in im.getdata():
+    # Pillow >= 12.1 replaces getdata(); retain support for older builders.
+    get_pixels = getattr(im, "get_flattened_data", None)
+    for r, g, b, a in (get_pixels() if get_pixels is not None else im.getdata()):
         grey = min(255, int((0.299 * r + 0.587 * g + 0.114 * b) * 0.85 + 30))
         pixels.append((grey, grey, grey, a))
     im.putdata(pixels)

@@ -158,3 +158,23 @@ def test_recipe_and_artwork_directory_contains_no_cooked_resources():
     assert len(recipe["assets"]) == 24
     assert len(recipe["languages"]) == 13
     assert {p.suffix for p in ui.ASSETS.iterdir()} <= {".json", ".png", ".md"}
+
+
+def test_overlay_uses_new_pillow_pixel_api_without_changing_output(monkeypatch):
+    from PIL import Image
+    source = bytes((20, 80, 160, 213)) * (128 * 128)
+    expected = ui.render_overlay(source, 128, 128, 'A')
+    calls = []
+
+    def flattened(image):
+        calls.append(True)
+        return tuple(image.getpixel((x, y))
+                     for y in range(image.height) for x in range(image.width))
+
+    def deprecated(image, *args, **kwargs):
+        raise AssertionError('Deprecated getdata must not be used with the new API')
+
+    monkeypatch.setattr(Image.Image, 'get_flattened_data', flattened, raising=False)
+    monkeypatch.setattr(Image.Image, 'getdata', deprecated)
+    assert ui.render_overlay(source, 128, 128, 'A') == expected
+    assert calls

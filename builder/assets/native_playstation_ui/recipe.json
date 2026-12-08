@@ -115,9 +115,33 @@
             278.0,
             -310.0
           ]
+        },
+        {
+          "name": "Left-stick callout length",
+          "offset": 6868,
+          "format": "d",
+          "value": [
+            303.0
+          ]
+        },
+        {
+          "name": "Left-stick callout top padding",
+          "offset": 2473,
+          "format": "f",
+          "value": [
+            190.0
+          ]
+        },
+        {
+          "name": "Pause group horizontal translation",
+          "offset": 1862,
+          "format": "d",
+          "value": [
+            147.0
+          ]
         }
       ],
-      "result_sha256": "e38168c758934e7f1fbcdeda178c6da26148a8a824280b3bb825c522a6feb586"
+      "result_sha256": "a7b7e3e3d266fb361bc55914ee89ac768008265ec98b1b40671353ed1de6ae89"
     },
     {
       "path": "Orbitals/Content/Orbitals/Blueprints/UI/WidgetTransitions/WBP_GameSelect_SelectChapter_Transition_Out.uasset",
