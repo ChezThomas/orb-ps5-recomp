@@ -214,6 +214,9 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     #    default audio_slowdown=0 (1.0000x Bink2 lip-sync), gentle >2*reserve catchup, and re-prime
     #    after empty fade-out so queue=0 never buzzes at 100 Hz.
     aq_h = (rt / "audio_queue.h").read_text(encoding="utf-8")
+    aq_init_anchor = "q->reserve=4800; q->prime=2400;"
+    assert aq_init_anchor in aq_h, "audio_queue.h init prime anchor missing"
+    aq_h = aq_h.replace(aq_init_anchor, "q->reserve=4800; q->prime=720;", 1)
     aq_anchor = (
         "  double target=smooth?(double)q->count/(double)q->reserve:1.0;\n"
         "  if(target>1) target=1; if(target<.02) target=.02;\n"
@@ -222,10 +225,13 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     assert aq_anchor in aq_h, "audio_queue.h target/floor anchor missing"
     aq_h = aq_h.replace(
         aq_anchor,
+        "  unsigned low_water = q->reserve / 6u; if(low_water < 1u) low_water = 1u;\n"
         "  double target=smooth ? ((q->count*4 >= q->reserve) ? 1.0 : (double)q->count/(double)q->reserve)\n"
-        "                       : ((q->count > q->reserve*2) ? 1.015 : (q->count < q->reserve ? 0.992 : 1.0));\n"
+        "                       : ((q->count > q->reserve*2) ? 1.015\n"
+        "                       : (q->count < low_water ? (0.78 + 0.212 * ((double)q->count / (double)low_water))\n"
+        "                       : (q->count < q->reserve ? 0.992 : 1.0)));\n"
         "  if(target>1.015) target=1.015; if(target<.78) target=.78;\n"
-        "  if(!smooth) q->rate=target;",
+        "  if(!smooth) q->rate += (target - q->rate) * 0.15;",
         1,
     )
     # Catch-up can cross two source frames in one output frame. Keep the interpolation phase fractional.
@@ -236,7 +242,7 @@ def stage_runtime_sources(upstream: Path, staged_dir: Path) -> Path:
     assert aq_wait_anchor in aq_h, "audio_queue.h prime wait timeout anchor missing"
     aq_h = aq_h.replace(
         aq_wait_anchor,
-        "      if(q->count && (q->count>=q->prime || q->waiting>=9600u)){",
+        "      if(q->count && (q->count>=q->prime || q->waiting>=2400u)){",
         1,
     )
     aq_reprime_anchor = "      q->envelope-=1.f/240.f; if(q->envelope<0) q->envelope=0; continue;"
